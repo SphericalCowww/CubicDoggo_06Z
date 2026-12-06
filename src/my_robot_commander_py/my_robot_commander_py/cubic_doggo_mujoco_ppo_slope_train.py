@@ -33,7 +33,7 @@ TRAIN_CONFIG = {
                         
             "toggle_slope_var":  True,
             "mjcf_path":  os.path.join(PKG_SHARE_PATH, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var.xml'),
-            "policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope_var6_",
+            "policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope_var0_",
             #"policy_model_name": "cubic_doggo_261023_slope_var1_",
 
             "rand_seed":                                1,

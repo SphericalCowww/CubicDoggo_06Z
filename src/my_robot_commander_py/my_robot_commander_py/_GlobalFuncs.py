@@ -139,9 +139,15 @@ class AppendCSVOutputFormat(CSVOutputFormat):
         self.file = None
         self.log = None
         self.name_to_excluded = {}
-        self._header_written = os.path.exists(filename) and os.path.getsize(filename) > 0
         self.log_interval = log_interval
         self._write_counter = -1
+        self.header_written = os.path.exists(filename) and os.path.getsize(filename) > 0
+        if self.header_written == True:
+            with open(filename, "r+") as fileObj:
+                lines = fileObj.readlines()
+                fileObj.seek(0)
+                fileObj.writelines(lines[:-1])
+                fileObj.truncate()    
     def write(self, key_values, key_excluded, step=0):
         self.log = key_values
         self.name_to_excluded = key_excluded
@@ -151,13 +157,14 @@ class AppendCSVOutputFormat(CSVOutputFormat):
         if self._write_counter%self.log_interval != 0:
             return
         key_values = {k: v for k, v in self.log.items()
-                      if self.name_to_excluded.get(k, None) != (None,)}
-        if not self._header_written:
-            with open(self.filename, "w+t") as f:
-                f.write(self.separator.join(key_values.keys()) + "\n")
-            self._header_written = True
-        with open(self.filename, "a") as f:
-            f.write(self.separator.join(map(str, key_values.values())) + "\n")
+                      if self.name_to_excluded.get(k, None) != (None,)
+                      and k not in ("time/iterations", "time/time_elapsed")}
+        if not self.header_written:
+            with open(self.filename, "w+t") as fileObj:
+                fileObj.write(self.separator.join(key_values.keys()) + "\n")
+            self.header_written = True
+        with open(self.filename, "a") as fileObj:
+            fileObj.write(self.separator.join(map(str, key_values.values())) + "\n")
         self.log.clear()
 def findSaveFile(policy_model_path, policy_model_name, file_type):
     ppo_files = glob.glob(os.path.join(policy_model_path, policy_model_name+"*"+file_type))
