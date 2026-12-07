@@ -6,6 +6,7 @@ import numpy as np
 import xacro
 import mujoco, mujoco.viewer
 import pinocchio
+from scipy.spatial.transform import Rotation
 import torch
 torch.use_deterministic_algorithms(True)
 import gymnasium as gym
@@ -21,31 +22,37 @@ from ._GlobalFuncs import *
 PKG_SHARE_PATH = get_package_share_directory('my_robot_description')
 ##################################################################################################################################
 TRAIN_CONFIG = {
+            "render_mode":       None,
+            #"render_mode":       "human",                                        # for visualization
             "xacro_path": os.path.join(PKG_SHARE_PATH, 'urdf', 'cubic_doggo.urdf.xacro'),
-            "mjcf_path":  os.path.join(PKG_SHARE_PATH, 'urdf', 'cubic_doggo.mujoco.ppo_walk.xml'),
 
-            "render_mode":          None,
-            #"render_mode":          "human",                                        # for visualization
-            "policy_model_name":    "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_walk1_",
-            #"policy_model_name":    "cubic_doggo_261022_walk1_",
+            #"toggle_slope_var":  False,
+            #"mjcf_path":  os.path.join(PKG_SHARE_PATH, 'urdf', 'cubic_doggo.mujoco.ppo_slope.xml'),
+            #"policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope1_",
+            #"policy_model_name": "cubic_doggo_261023_slope1_",
+                        
+            "toggle_slope_var":  True,
+            "mjcf_path":  os.path.join(PKG_SHARE_PATH, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var.xml'),
+            "policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope_var0_",
+            #"policy_model_name": "cubic_doggo_261023_slope_var1_",
 
             "rand_seed":                                1,
             "ppo_stepN":                                1_000_000,                  # minimum is n_envs*n_steps, 16*2048 = 32768
-            "ppo_checkpointN":                          100,
-            "curriculum_maxN":                          1_000_000 * 40,             # when curriculum arrives at final value
+            "ppo_checkpointN":                          150,
+            "curriculum_maxN":                          1_000_000 * 100,             # when curriculum arrives at final value
             "learning_rate":                            1.0E-5,
-            "entropy_coefficient":                      0.01,                       # determine exploration rate
+            "entropy_coefficient":                      0.02,                       # determine exploration rate
             
             "joint_number":                             12,
             "gyro_number":                              3,
             
             "time_per_step":                            0.003,                      # s, default = 0.002
             "stepN_per_action":                         4,                          # steps
-            "skip_first_stepN":                         20,                         # steps 
+            "skip_first_stepN":                         100,                         # steps 
             "truncate_max_time":                        20.0,                       # s
             "text_update_time":                         1.0,                        # s
 
-            "action_scale":                             0.25,
+            "action_scale":                             0.3,
             "action_range":                             [-1.0, 1.0],
             "action_delta_range":                       [-0.05, 0.05],
             "action_filter_alpha":                      0.2,
@@ -56,15 +63,16 @@ TRAIN_CONFIG = {
                 "dom_rand_imu_gyro_scale":              np.pi/90,
                 "dom_rand_imu_roll_pitch_scale":        np.pi/180,
             "toggle_init_var_schedule":                 True,
-                "init_joint_pos_var_range":             [-np.pi/18, np.pi/18],
+                "init_joint_pos_var_range":             [-np.pi/36, np.pi/36],
                 "init_rot_var_range":                   [-np.pi,    np.pi],
+                "init_slope_var_range":                 [-np.pi/12, np.pi/12],
             "toggle_rew_pen_schedule":                  True,
                 "y_final_val":                          2.0,
                 "x_mid_point":                          0.4,
                 "sigmoid_steepness":                    12.0,
             "toggle_penalty_joint_pos_init_schedul":    True,
-                "joint_pos_init_decay_rate":            5.0,
-            "toggle_push_force_schedule":               True,
+                "joint_pos_init_decay_rate":            20.0,
+            "toggle_push_force_schedule":               False,
                 "push_force_max":                       5.0,                        # N
                 "push_interval":                        2.0,                        # s
                 "push_duration":                        1.0,                        # s
@@ -78,18 +86,20 @@ TRAIN_CONFIG = {
             "reward_height_scale":                      1.0,
             "reward_height_sigma":                      0.03,                       # m
             "reward_survival_scale":                    0.2,
-            "penalty_joint_vel_scale":                  1.0E-3,
-            "penalty_joint_acc_scale":                  1.0E-5,
-            "penalty_ang_vel_scale":                    0.5,
-            "penalty_yaw_rate_scale":                   1.0,
+            "reward_feet_contact_scale":                0.4,                        # reward on number of feet contact to ground
+            "penalty_joint_vel_scale":                  1.0E-2,
+            "penalty_joint_acc_scale":                  1.0E-6,
+            "penalty_ang_vel_scale":                    0.01,
+            "penalty_yaw_rate_scale":                   0.01,
             "penalty_lin_vel_scale":                    1.0,           
             "penalty_joint_torque_scale":               1.0E-2,
             "penalty_joint_power_scale":                2.0E-2,
-            "penalty_leg_torque_scale":                 0.1,
-            "penalty_slip_scale":                       50.0,
-            "penalty_joint_pos_init_scale":             0.1,
+            "penalty_leg_torque_scale":                 0.5,                        # penalty on torque std among legs
+            "penalty_feet_extension_scale":             10.0,                       # penalty on non-landed feet not stretching
+            "penalty_slip_scale":                       100.0,
+            "penalty_joint_pos_init_scale":             0.05,
             "penalty_action_scale":                     0.005,
-            "penalty_action_rate_scale":                1.0,
+            "penalty_action_rate_scale":                0.1,
 
             "termination_threshold_roll":               np.pi/4,                    # rad
             "termination_threshold_pitch":              np.pi/4,                    # rad
@@ -106,7 +116,7 @@ class CubicDoggoEnv(gym.Env):
         self.height_def   = TRAIN_CONFIG["height_def"]
         self.joint_number = TRAIN_CONFIG["joint_number"]
         self.gyro_number  = TRAIN_CONFIG["gyro_number"]
-        self.obs_dim      = self.joint_number + self.joint_number + self.gyro_number + 2 + 2 + int(self.height_def == "kinematic")
+        self.obs_dim      = self.joint_number + self.joint_number + self.gyro_number + 2 + int(self.height_def == "kinematic")
 
         self.time_per_step     = TRAIN_CONFIG["time_per_step"]
         self.stepN_per_action  = TRAIN_CONFIG["stepN_per_action"]
@@ -166,10 +176,12 @@ class CubicDoggoEnv(gym.Env):
             self.mujoco_foot_ids.append(first_geom + (num_geoms - 1))           # getting calfSphere geom_id by order matching
 
         self.mujoco_floor_id = mujoco.mj_name2id(self.mujoco_model, mujoco.mjtObj.mjOBJ_GEOM, 'floor')
+        self.mujoco_slope_id = mujoco.mj_name2id(self.mujoco_model, mujoco.mjtObj.mjOBJ_GEOM, 'slope')
         self.ray_geom_id     = np.zeros(1, dtype=np.int32)
         self.init_cond_id    = mujoco.mj_name2id(self.mujoco_model, mujoco.mjtObj.mjOBJ_KEY, "initial_condition")
         base_q = self.mujoco_model.key_qpos[self.init_cond_id, 3:7]
         self.base_q = pinocchio.Quaternion(base_q[0], base_q[1], base_q[2], base_q[3])
+        self.mujoco_slope_ref_pos = self.mujoco_model.geom_pos[self.mujoco_slope_id, :].copy()
         ###
         urdf_pinocchio = re.sub(r'<joint name="world_base_link".*?</joint>', '', urdf_content, flags=re.DOTALL)
         urdf_pinocchio = urdf_pinocchio.replace('<link name="world"/>', '')
@@ -208,12 +220,6 @@ class CubicDoggoEnv(gym.Env):
         self.push_force_vec = np.zeros(6)                
         self.last_push_time = 0
         ###
-        self.pin_ctrl_targets = copy.deepcopy(self.mujoco_data.ctrl)
-        self.x_stride_input = 0.0
-        self.y_stride_input = 0.0
-        self.last_action_update = 0.0
-        self.action_update_time = 5.0
-        ###
         self.action_range        = TRAIN_CONFIG["action_range"]
         self.action_delta_range  = TRAIN_CONFIG["action_delta_range"]
         self.action_filter_alpha = TRAIN_CONFIG["action_filter_alpha"]
@@ -221,23 +227,30 @@ class CubicDoggoEnv(gym.Env):
         self.num_actions = len(self.joint_names)
         self.action_space      = spaces.Box(low=-1.0,    high=1.0,    shape=(self.num_actions,), dtype=np.float32)
         self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(self.obs_dim,), dtype=np.float32)
-        self.last_joint_vel   = np.zeros(self.joint_number)
-        self.last_action      = np.zeros(self.action_space.shape, dtype=np.float32)
-        self.initial_ctrl     = copy.deepcopy(self.mujoco_data.ctrl)
+        self.last_joint_vel = np.zeros(self.joint_number)
+        self.last_action    = np.zeros(self.action_space.shape, dtype=np.float32)
+        self.initial_ctrl   = copy.deepcopy(self.mujoco_data.ctrl)
         self.first_step_after_reset = True
         self.term_time = 0
         self.term_keys = ["roll", "pitch", "height_low", "height_high"]
         self.term_data = {term_key:False for term_key in self.term_keys}
         self.reset_counters = np.zeros(1 + len(self.term_keys), dtype=np.int64)
 
-        self.privileged_height = None
-        self.kinematic_height  = None
+        self.privileged_height       = None
+        self.kinematic_height        = None
+        self.privileged_height_scale = 1.0
+        if self.mujoco_model.geom_type[self.mujoco_slope_id] == mujoco.mjtGeom.mjGEOM_BOX:
+            mujoco_rot_matrix = np.zeros(9)
+            mujoco.mju_quat2Mat(mujoco_rot_matrix, self.mujoco_model.geom_quat[self.mujoco_slope_id])
+            mujoco_rot_matrix = mujoco_rot_matrix.reshape(3, 3)
+            slope_angle = Rotation.from_matrix(mujoco_rot_matrix).as_euler('xyz')[1]
+            self.privileged_height_scale = np.cos(slope_angle)
     def _get_obs(self):
         joint_pos = self.mujoco_data.qpos[-self.joint_number:].copy()
         joint_vel = self.mujoco_data.qvel[-self.joint_number:].copy()
         imu_gyro  = self.mujoco_data.sensor('gyro').data.copy()
-        quat_data = self.mujoco_data.sensor('quat').data.copy()
-        imu_roll_rad, imu_pitch_rad, _ = quat2euler(*quat_data)
+        imu_quat  = self.mujoco_data.sensor('quat').data.copy()
+        imu_roll_rad, imu_pitch_rad, _ = quat2euler(*imu_quat)
         ############################################################################## observable domain randomization
         if self.obs_noise_schedule > 0:
             dom_rand_joint_pos_scale      = TRAIN_CONFIG["dom_rand_joint_pos_scale"]
@@ -259,7 +272,7 @@ class CubicDoggoEnv(gym.Env):
                                     self.pinocchio_joint_pos, self.pinocchio_joint_vel)
         pinocchio.updateFramePlacements(self.pinocchio_model, self.pinocchio_data)
         pinocchio_base_frame = self.pinocchio_data.oMf[self.pinocchio_base_id]
-        for leg_id in self.pinocchio_leg_ids:
+        for leg_id in self.pinocchio_leg_ids:           # following the ordering of self.leg_prefixes
             self.feet_pos.append(pinocchio_base_frame.actInv(self.pinocchio_data.oMf[leg_id]).translation)
             self.feet_vel.append(pinocchio.getFrameVelocity(self.pinocchio_model, self.pinocchio_data, 
                                                             leg_id, pinocchio.ReferenceFrame.WORLD).linear)
@@ -269,7 +282,8 @@ class CubicDoggoEnv(gym.Env):
         mujoco_base_curr = self.mujoco_data.xpos[mujoco_base_id]
         rayCast_distance = mujoco.mj_ray(m=self.mujoco_model, d=self.mujoco_data, pnt=mujoco_base_curr, vec=[0.0, 0.0, -1.0],
                                          geomgroup=None, flg_static=1, bodyexclude=mujoco_base_id, geomid=self.ray_geom_id)
-        self.privileged_height = rayCast_distance if rayCast_distance >= 0 else mujoco_base_curr[2]
+        self.privileged_height  = rayCast_distance if rayCast_distance >= 0 else mujoco_base_curr[2]
+        self.privileged_height *= self.privileged_height_scale
 
         observations = None
         if self.height_def == "kinematic":
@@ -290,11 +304,6 @@ class CubicDoggoEnv(gym.Env):
                 self.reset_counters[term_idx] += 1
             self.term_data[term_key] = False
         self.last_text_update = 0.0
-
-        self.last_action_update = 0.0
-        self.x_stride_input = 0.0
-        self.y_stride_input = 0.0
-
         self.last_joint_vel   = np.zeros(self.joint_number)
         self.last_action      = np.zeros(self.action_space.shape, dtype=np.float32)
         mujoco.mj_resetData(self.mujoco_model, self.mujoco_data)
@@ -310,15 +319,30 @@ class CubicDoggoEnv(gym.Env):
         if self.init_var_schedule > 0:
             init_joint_pos_var_range = np.array(TRAIN_CONFIG["init_joint_pos_var_range"])
             init_rot_var_range       = np.array(TRAIN_CONFIG["init_rot_var_range"])
+            toggle_slope_var         = np.array(TRAIN_CONFIG["toggle_slope_var"])
+            init_slope_var_range     = np.array(TRAIN_CONFIG["init_slope_var_range"])
             # pos_var            
             pos_shift = self.np_random.uniform(*(self.init_var_schedule*init_joint_pos_var_range), size=self.joint_number)
             self.mujoco_data.qpos[-self.joint_number:] += pos_shift
             # rot_var
-            yaw_angle = self.np_random.uniform(*(self.init_var_schedule*init_rot_var_range))
+            #yaw_angle = self.np_random.uniform(*(self.init_var_schedule*init_rot_var_range))
+            yaw_angle = self.np_random.uniform(*init_rot_var_range)
             angle_R = pinocchio.rpy.rpyToMatrix(0.0, 0.0, yaw_angle)
             angle_q = pinocchio.Quaternion(angle_R)
             angle_q = angle_q*self.base_q
             self.mujoco_data.qpos[3:7] = np.array([angle_q.w, angle_q.x, angle_q.y, angle_q.z], dtype=np.float64)
+            # slope var
+            slope_angle = 0
+            if toggle_slope_var == True:
+                if self.mujoco_model.geom_type[self.mujoco_slope_id] == mujoco.mjtGeom.mjGEOM_SPHERE:
+                    slope_angle   = self.np_random.uniform(*(self.init_var_schedule*init_slope_var_range))
+                    #slope_angle   = self.np_random.uniform(*init_slope_var_range)
+                    sphere_radius = self.mujoco_model.geom_size[self.mujoco_slope_id, 0]
+                    slope_x_shift = sphere_radius*np.sin(slope_angle)
+                    slope_z_shift = sphere_radius*(1.0 - np.cos(slope_angle))
+                    self.mujoco_model.geom_pos[self.mujoco_slope_id, 0] = self.mujoco_slope_ref_pos[0] + slope_x_shift
+                    self.mujoco_model.geom_pos[self.mujoco_slope_id, 2] = self.mujoco_slope_ref_pos[2] + slope_z_shift
+                    self.privileged_height_scale = np.cos(slope_angle)
 
         if self.skip_first_stepN > 0:
             for _ in range(self.skip_first_stepN):
@@ -330,31 +354,6 @@ class CubicDoggoEnv(gym.Env):
             self.viewer.sync() 
         return self._get_obs(), {}
     def step(self, action):
-        #ZZZ
-        ############################################################################## randomized direction command
-        if (mujoco_data.time - self.last_action_update) > action_update_time:
-            if self.x_stride_input != 0.0:
-                self.x_stride_input = 0.0
-            else:
-                self.x_stride_input = np.random.uniform(*x_stride_range)
-            self.y_stride_input = np.random.uniform(*y_stride_range)
-            self.last_action_update = copy.deepcopy(mujoco_data.time)
-        
-        gait_phase += gait_frequency*delta_t
-        if gait_phase >= 1.0:
-            gait_phase -= 1.0
-        feet_walk_targets = sineWalkGait_getTarget(feet_stand_targets, gait_phase, swing_fraction,
-                                                   lift, x_stride, y_stride, x_shift, y_shift)
-        pinocchio_joint_targets = getLegIK(pinocchio_model, pinocchio_data, pinocchio_joint_inits,
-                                           pinocchio_leg_ids, feet_walk_targets)
-        self.pin_ctrl_targets = []
-        for joint_name in joint_names:
-            pin_id = pinocchio_model.getJointId(joint_name)
-            if pin_id < len(pinocchio_model.joints):
-               pin_idx = pinocchio_model.joints[pin_id].idx_q
-               self.pin_ctrl_targets.append(pinocchio_joint_targets[pin_idx])
-        ##########################################
-
         infos_dict = {}
         current_time = self.mujoco_data.time
         action = np.clip(action, *self.action_range)
@@ -391,9 +390,9 @@ class CubicDoggoEnv(gym.Env):
         elif self.height_def == "privileged":
             data_height = self.privileged_height
     
-        sim_lin_vel      = self.mujoco_data.sensor('linvel').data[:2]       # XY velocity
-        sim_joint_torque = self.mujoco_data.actuator_force[:]
-        sim_leg_torque   = np.sum(np.abs(sim_joint_torque.reshape(4, 3)), axis=1)
+        sim_lin_vel      = self.mujoco_data.sensor('linvel').data[:2]               # XY velocity, m/s
+        sim_joint_torque = self.mujoco_data.actuator_force[:]                       # Nm
+        sim_leg_torque   = np.sum(np.abs(sim_joint_torque.reshape(4, 3)), axis=1) 
         
         for obs_idx in range(len(data_joint_pos)):
             obs_dict["y_data_joint_pos"+str(obs_idx)] = data_joint_pos[obs_idx]
@@ -418,20 +417,22 @@ class CubicDoggoEnv(gym.Env):
         target_roll, target_pitch = TRAIN_CONFIG["target_roll"], TRAIN_CONFIG["target_pitch"]
         target_height             = TRAIN_CONFIG["target_height"]
 
-        reward_roll_pitch_scale = TRAIN_CONFIG["reward_roll_pitch_scale"]
-        reward_roll_pitch_sigma = TRAIN_CONFIG["reward_roll_pitch_sigma"]             /self.rew_pen_schedule
-        reward_height_scale     = TRAIN_CONFIG["reward_height_scale"]
-        reward_height_sigma     = TRAIN_CONFIG["reward_height_sigma"]                 /self.rew_pen_schedule
-        reward_survival_scale   = TRAIN_CONFIG["reward_survival_scale"]
-        penalty_joint_vel_scale = TRAIN_CONFIG["penalty_joint_vel_scale"]
-        penalty_joint_acc_scale = TRAIN_CONFIG["penalty_joint_acc_scale"]
-        penalty_ang_vel_scale   = TRAIN_CONFIG["penalty_ang_vel_scale"]               *self.rew_pen_schedule
-        penalty_yaw_rate_scale  = TRAIN_CONFIG["penalty_yaw_rate_scale"]              *self.rew_pen_schedule
+        reward_roll_pitch_scale     = TRAIN_CONFIG["reward_roll_pitch_scale"]
+        reward_roll_pitch_sigma     = TRAIN_CONFIG["reward_roll_pitch_sigma"]          #/self.rew_pen_schedule
+        reward_height_scale         = TRAIN_CONFIG["reward_height_scale"]
+        reward_height_sigma         = TRAIN_CONFIG["reward_height_sigma"]              #/self.rew_pen_schedule
+        reward_survival_scale       = TRAIN_CONFIG["reward_survival_scale"]
+        reward_feet_contact_scale   = TRAIN_CONFIG["reward_feet_contact_scale"]        *self.rew_pen_schedule
 
-        penalty_lin_vel_scale        = TRAIN_CONFIG["penalty_lin_vel_scale"]          *self.rew_pen_schedule
+        penalty_joint_vel_scale      = TRAIN_CONFIG["penalty_joint_vel_scale"]
+        penalty_joint_acc_scale      = TRAIN_CONFIG["penalty_joint_acc_scale"]
+        penalty_ang_vel_scale        = TRAIN_CONFIG["penalty_ang_vel_scale"]            *self.rew_pen_schedule
+        penalty_yaw_rate_scale       = TRAIN_CONFIG["penalty_yaw_rate_scale"]           *self.rew_pen_schedule
+        penalty_lin_vel_scale        = TRAIN_CONFIG["penalty_lin_vel_scale"]            *self.rew_pen_schedule
         penalty_joint_torque_scale   = TRAIN_CONFIG["penalty_joint_torque_scale"]
         penalty_joint_power_scale    = TRAIN_CONFIG["penalty_joint_power_scale"]
-        penalty_leg_torque_scale     = TRAIN_CONFIG["penalty_leg_torque_scale"]       *self.rew_pen_schedule
+        penalty_leg_torque_scale     = TRAIN_CONFIG["penalty_leg_torque_scale"]         *self.rew_pen_schedule
+        penalty_feet_extension_scale = TRAIN_CONFIG["penalty_feet_extension_scale"]
         penalty_slip_scale           = TRAIN_CONFIG["penalty_slip_scale"]
         penalty_joint_pos_init_scale = TRAIN_CONFIG["penalty_joint_pos_init_scale"]
 
@@ -446,15 +447,16 @@ class CubicDoggoEnv(gym.Env):
                           self.term_data["height_low"] or self.term_data["height_high"])
         truncated = bool(self.mujoco_data.time >= self.truncate_max_time)               # truncated is termination without penalty
 
-        residual_roll        = np.square(data_roll - target_roll) 
-        residual_pitch       = np.square(data_pitch - target_pitch)
-        residual_orientation = residual_roll + residual_pitch
-        residual_height      = np.square(data_height - target_height)
-        residual_pos         = np.square(data_joint_pos - self.pin_ctrl_targets)
-        residual_leg_torque  = np.std(sim_leg_torque)
-        residual_vel         = 0.0
-        residual_action      = 0.0
-        residual_slip        = 0.0
+        residual_roll               = np.square(data_roll - target_roll) 
+        residual_pitch              = np.square(data_pitch - target_pitch)
+        residual_orientation        = residual_roll + residual_pitch
+        residual_height             = np.square(data_height - target_height)
+        residual_pos                = np.square(data_joint_pos - self.initial_ctrl)
+        residual_leg_torque         = np.std(sim_leg_torque)
+        residual_vel                = 0.0
+        residual_action             = 0.0
+        residual_slip               = 0.0
+        residual_hanging_leg_height = 0.0
         if self.first_step_after_reset == False:
             joint_acc = (data_joint_vel - self.last_joint_vel)/(self.mujoco_model.opt.timestep*self.stepN_per_action)
             residual_vel = np.square(joint_acc)
@@ -468,12 +470,23 @@ class CubicDoggoEnv(gym.Env):
                 if (geom_contact.geom1 == self.mujoco_floor_id and geom_contact.geom2 == foot_id) or \
                    (geom_contact.geom2 == self.mujoco_floor_id and geom_contact.geom1 == foot_id): 
                     foot_contacts[foot_idx] = True
-        for foot_vel, in_contact in zip(self.feet_vel, foot_contacts):
+                if (geom_contact.geom1 == self.mujoco_slope_id and geom_contact.geom2 == foot_id) or \
+                   (geom_contact.geom2 == self.mujoco_slope_id and geom_contact.geom1 == foot_id):
+                    foot_contacts[foot_idx] = True 
+        for foot_pos, foot_vel, in_contact in zip(self.feet_pos, self.feet_vel, foot_contacts):
             if in_contact == True:
                 residual_slip += np.sum(np.square(foot_vel[:2]))
+            else:
+                residual_hanging_leg_height += (target_height - foot_pos[2])
+        if len(self.leg_prefixes) != np.sum(foot_contacts):
+            residual_hanging_leg_height /= (len(self.leg_prefixes) - np.sum(foot_contacts))
         #print("cubic_doggo_mujoco_ppo_stand_train(): contact geom_ids:", 
         #      [[self.mujoco_data.contact[contact_id].geom1, self.mujoco_data.contact[contact_id].geom2] 
         #        for contact_id in range(self.mujoco_data.ncon)])
+        #print("cubic_doggo_mujoco_ppo_stand_train(): contact floor_id/slope_id:", self.mujoco_floor_id, self.mujoco_slope_id)
+        #print("cubic_doggo_mujoco_ppo_stand_train(): contact foot_id/foot_contact:", self.mujoco_foot_ids, foot_contacts)        
+        #print("cubic_doggo_mujoco_ppo_stand_train(): residual_slip:", residual_slip)
+
 
         obs_dict["z_residual_roll"]        = residual_roll
         obs_dict["z_residual_pitch"]       = residual_pitch
@@ -486,34 +499,38 @@ class CubicDoggoEnv(gym.Env):
         infos_dict["obs_dict"] = obs_dict
         ### 
         reward_dict = {}
-        reward_roll_pitch = reward_roll_pitch_scale*np.exp(-residual_orientation/(2*np.square(reward_roll_pitch_sigma)))
-        reward_height     = reward_height_scale*np.exp(-residual_height/(2*np.square(reward_height_sigma)))
-        reward_survival   = reward_survival_scale       # flat alive bonus. Reward already accumulates over step alive
-        #reward_survival   = reward_survival_scale*(1.1 - self.mujoco_data.time/self.truncate_max_time)
-        reward_dict["reward_roll_pitch"] = reward_roll_pitch
-        reward_dict["reward_height"]     = reward_height
-        reward_dict["reward_survival"]   = reward_survival
-        reward_dict["penalty_joint_vel"]    = -penalty_joint_vel_scale   *np.sum(np.square(data_joint_vel))
-        reward_dict["penalty_joint_acc"]    = -penalty_joint_acc_scale   *np.sum(residual_vel)
-        reward_dict["penalty_ang_vel"]      = -penalty_ang_vel_scale     *np.sum(np.square(data_gyro))
-        reward_dict["penalty_yaw_rate"]     = -penalty_yaw_rate_scale    *np.square(data_gyro[2])
-        reward_dict["penalty_lin_vel"]      = -penalty_lin_vel_scale     *np.sum(np.square(sim_lin_vel))
-        reward_dict["penalty_joint_torque"] = -penalty_joint_torque_scale*np.sum(np.square(sim_joint_torque))
-        reward_dict["penalty_joint_power"]  = -penalty_joint_power_scale *np.sum(np.abs(sim_joint_torque*data_joint_vel))
-        reward_dict["penalty_leg_torque"]   = -penalty_leg_torque_scale  *residual_leg_torque
-        reward_dict["penalty_slip"]         = -penalty_slip_scale        *residual_slip
-        reward_dict["penalty_action"]       = -penalty_action_scale      *np.sum(np.square(action))
-        reward_dict["penalty_action_rate"]  = -penalty_action_rate_scale *np.sum(residual_action)
+        reward_roll_pitch     = reward_roll_pitch_scale*np.exp(-residual_orientation/(2*np.square(reward_roll_pitch_sigma)))
+        reward_height         = reward_height_scale*np.exp(-residual_height/(2*np.square(reward_height_sigma)))
+        reward_survival       = reward_survival_scale       # flat alive bonus. Reward already accumulates over step alive
+        reward_feet_contact   = reward_feet_contact_scale  *(np.sum(foot_contacts)/4.0)
+        reward_dict["reward_roll_pitch"]     = reward_roll_pitch
+        reward_dict["reward_height"]         = reward_height
+        reward_dict["reward_survival"]       = reward_survival
+        reward_dict["reward_feet_contact"]   = reward_feet_contact
+        reward_dict["penalty_joint_vel"]      = -penalty_joint_vel_scale     *np.sum(np.square(data_joint_vel))
+        reward_dict["penalty_joint_acc"]      = -penalty_joint_acc_scale     *np.sum(residual_vel)
+        reward_dict["penalty_ang_vel"]        = -penalty_ang_vel_scale       *np.sum(np.square(data_gyro))
+        reward_dict["penalty_yaw_rate"]       = -penalty_yaw_rate_scale      *np.square(data_gyro[2])
+        reward_dict["penalty_lin_vel"]        = -penalty_lin_vel_scale       *np.sum(np.square(sim_lin_vel))
+        reward_dict["penalty_joint_torque"]   = -penalty_joint_torque_scale  *np.sum(np.square(sim_joint_torque))
+        reward_dict["penalty_joint_power"]    = -penalty_joint_power_scale   *np.sum(np.abs(sim_joint_torque*data_joint_vel))
+        reward_dict["penalty_leg_torque"]     = -penalty_leg_torque_scale    *residual_leg_torque
+        reward_dict["penalty_feet_extension"] = -penalty_feet_extension_scale*residual_hanging_leg_height
+        reward_dict["penalty_slip"]           = -penalty_slip_scale          *residual_slip
+        reward_dict["penalty_action"]         = -penalty_action_scale        *np.sum(np.square(action))
+        reward_dict["penalty_action_rate"]    = -penalty_action_rate_scale   *np.sum(residual_action)
         reward_dict["penalty_joint_pos_init"]  = -penalty_joint_pos_init_scale*np.sum(residual_pos)
         reward_dict["penalty_joint_pos_init"] *= self.penalty_joint_pos_init_schedule        
         reward = float(sum(reward_dict.values()))
         infos_dict["reward_dict"] = reward_dict
 
         reward_ratio_dict = {}
-        reward_ratio_dict["reward_roll_pitch_ratio"] = reward_dict["reward_roll_pitch"]/reward_roll_pitch_scale
-        reward_ratio_dict["reward_height_ratio"]     = reward_dict["reward_height"]    /reward_height_scale
-        reward_ratio_dict["reward_survival_ratio"]   = reward_dict["reward_survival"]  /reward_survival_scale
-        reward_ratio_dict["reward_full_ratio"]       = reward/(reward_roll_pitch_scale+reward_height_scale+reward_survival_scale)
+        reward_ratio_dict["reward_roll_pitch_ratio"]     = reward_dict["reward_roll_pitch"]    /reward_roll_pitch_scale
+        reward_ratio_dict["reward_height_ratio"]         = reward_dict["reward_height"]        /reward_height_scale
+        reward_ratio_dict["reward_survival_ratio"]       = reward_dict["reward_survival"]      /reward_survival_scale
+        reward_ratio_dict["reward_feet_contact_ratio"]   = reward_dict["reward_feet_contact"]  /reward_feet_contact_scale
+        reward_ratio_dict["reward__full_ratio"] = reward/(reward_roll_pitch_scale + reward_height_scale + reward_survival_scale + 
+                                                          reward_feet_contact_scale)
         
         infos_dict["reward_ratio_dict"] = reward_ratio_dict
 

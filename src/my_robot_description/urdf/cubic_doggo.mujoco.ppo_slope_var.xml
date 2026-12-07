@@ -84,43 +84,43 @@
     </contact>
     <actuator>
         <position name="servo1_servo1_padding_FL" joint="servo1_servo1_padding_FL" 
-                  ctrlrange="2.09 4.18" forcerange="-3.0 3.0"
+                  ctrlrange="2.09 4.18" forcerange="-1.4 1.4"
                   kp="50" kv="5"/> 
         <position name="servo2_servo2_padding_FL" joint="servo2_servo2_padding_FL" 
-                  ctrlrange="1.57 3.67" forcerange="-3.0 3.0"
+                  ctrlrange="1.57 3.67" forcerange="-1.4 1.4"
                   kp="50" kv="5"/>
         <position name="servo3_calfFeet_FL" joint="servo3_calfFeet_FL" 
-                  ctrlrange="1.96 4.32" forcerange="-3.0 3.0"
+                  ctrlrange="1.96 4.32" forcerange="-1.4 1.4"
                   kp="30" kv="8"/>
 
         <position name="servo1_servo1_padding_FR" joint="servo1_servo1_padding_FR" 
-                  ctrlrange="2.09 4.18" forcerange="-3.0 3.0"
+                  ctrlrange="2.09 4.18" forcerange="-1.4 1.4"
                   kp="50" kv="5"/>
         <position name="servo2_servo2_padding_FR" joint="servo2_servo2_padding_FR" 
-                  ctrlrange="2.62 4.71" forcerange="-3.0 3.0"
+                  ctrlrange="2.62 4.71" forcerange="-1.4 1.4"
                   kp="50" kv="5"/>
         <position name="servo3_calfFeet_FR" joint="servo3_calfFeet_FR" 
-                  ctrlrange="1.96 4.32" forcerange="-3.0 3.0"
+                  ctrlrange="1.96 4.32" forcerange="-1.4 1.4"
                   kp="30" kv="8"/>
 
         <position name="servo1_servo1_padding_BL" joint="servo1_servo1_padding_BL" 
-                  ctrlrange="2.09 4.18" forcerange="-3.0 3.0"
+                  ctrlrange="2.09 4.18" forcerange="-1.4 1.4"
                   kp="50" kv="5"/>
         <position name="servo2_servo2_padding_BL" joint="servo2_servo2_padding_BL" 
-                  ctrlrange="1.57 3.67" forcerange="-3.0 3.0"
+                  ctrlrange="1.57 3.67" forcerange="-1.4 1.4"
                   kp="50" kv="5"/>
         <position name="servo3_calfFeet_BL" joint="servo3_calfFeet_BL" 
-                  ctrlrange="1.96 4.32" forcerange="-3.0 3.0"
+                  ctrlrange="1.96 4.32" forcerange="-1.4 1.4"
                   kp="30" kv="8"/>
 
         <position name="servo1_servo1_padding_BR" joint="servo1_servo1_padding_BR" 
-                  ctrlrange="2.09 4.18" forcerange="-3.0 3.0"
+                  ctrlrange="2.09 4.18" forcerange="-1.4 1.4"
                   kp="50" kv="5"/>
         <position name="servo2_servo2_padding_BR" joint="servo2_servo2_padding_BR" 
-                  ctrlrange="2.62 4.71" forcerange="-3.0 3.0"
+                  ctrlrange="2.62 4.71" forcerange="-1.4 1.4"
                   kp="50" kv="5"/>
         <position name="servo3_calfFeet_BR" joint="servo3_calfFeet_BR" 
-                  ctrlrange="1.96 4.32" forcerange="-3.0 3.0"
+                  ctrlrange="1.96 4.32" forcerange="-1.4 1.4"
                   kp="30" kv="8"/>
     </actuator>
     <sensor>

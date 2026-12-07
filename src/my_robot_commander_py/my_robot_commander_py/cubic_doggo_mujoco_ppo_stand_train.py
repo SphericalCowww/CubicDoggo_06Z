@@ -230,8 +230,8 @@ class CubicDoggoEnv(gym.Env):
         joint_pos = self.mujoco_data.qpos[-self.joint_number:].copy()
         joint_vel = self.mujoco_data.qvel[-self.joint_number:].copy()
         imu_gyro  = self.mujoco_data.sensor('gyro').data.copy()
-        quat_data = self.mujoco_data.sensor('quat').data.copy()
-        imu_roll_rad, imu_pitch_rad, _ = quat2euler(*quat_data)
+        imu_quat  = self.mujoco_data.sensor('quat').data.copy()
+        imu_roll_rad, imu_pitch_rad, _ = quat2euler(*imu_quat)
         ############################################################################## observable domain randomization
         if self.obs_noise_schedule > 0:
             dom_rand_joint_pos_scale      = TRAIN_CONFIG["dom_rand_joint_pos_scale"]
