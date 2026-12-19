@@ -252,18 +252,18 @@ class ArrowKeyForceController:
 
         self.last_ang_tick = time.monotonic()
         while self._running:
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT:
+            for pygame_event in pygame.event.get():
+                if pygame_event.type == pygame.QUIT:
                     self._running = False
-                elif event.type == pygame.KEYDOWN:
-                    if event.key == pygame.K_w:
+                elif pygame_event.type == pygame.KEYDOWN:
+                    if pygame_event.key == pygame.K_w:
                         self.mag_scale = min(1.0, self.mag_scale + 0.1)
-                    elif event.key == pygame.K_s:
+                    elif pygame_event.key == pygame.K_s:
                         self.mag_scale = max(0.0, self.mag_scale - 0.1)
-                    elif event.key == pygame.K_LEFT:
+                    elif pygame_event.key == pygame.K_LEFT:
                         self.force_ang_val = (self.force_ang_val - self.force_ang_res)%360.0
                         self.last_ang_tick = time.monotonic()
-                    elif event.key == pygame.K_RIGHT:
+                    elif pygame_event.key == pygame.K_RIGHT:
                         self.force_ang_val = (self.force_ang_val + self.force_ang_res)%360.0
                         self.last_ang_tick = time.monotonic()
             pygame_now  = time.monotonic()
@@ -302,8 +302,8 @@ class ArrowKeyForceController:
             pygame_screen.blit(pygame_display2, (5, 25))
             pygame_screen.blit(pygame_display3, (5, 45))
             pygame_screen.blit(pygame_display4, (5, 65))
-            
             pygame.display.flip()
+            
             pygame_clock.tick(60)
         pygame.quit()
     def get_force(self):
@@ -311,6 +311,7 @@ class ArrowKeyForceController:
             return self.force_x, self.force_y, self.force_mag_val, self.force_ang_val
     def stop(self):
         self._running = False
+        self._thread.join()
 ##################################################################################################################################
 if __name__ == '__main__': main()
 

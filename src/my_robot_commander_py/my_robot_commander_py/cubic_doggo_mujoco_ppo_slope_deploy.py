@@ -22,8 +22,8 @@ def main():
         joint_names.append('servo3_calfFeet_'      +leg_prefix)
 
     #model_name = 'policy10_force_kinematicHeight'
-    #model_name = 'policy20_slopeFixed'
-    model_name = 'policy21_slopeVaried'
+    model_name = 'policy20_slopeFixed'
+    #model_name = 'policy21_slopeVaried'
     #model_name = 'policy22_slopeVaried_priveilegedRewards'
     reinforcement_path = get_package_share_directory('my_robot_commander_py')
     reinforcement_path = reinforcement_path.split('/install')[0] + '_policy/'
@@ -137,10 +137,11 @@ def main():
             pinocchio_joint_v_idx = pinocchio_model.joints[pinocchio_joint_id].idx_v
             pinocchio_joint_mappings.append((mujoco_joint_q_idx, mujoco_joint_v_idx, pinocchio_joint_q_idx,pinocchio_joint_v_idx))
     ################
-    force_max = 5.0                                     # N 
-    force_ctrl = ArrowKeyForceController(force_max=force_max)
-    push_force_vec = np.zeros(6, dtype=np.float64)
-    mujoco_root_body_id = mujoco_model.body('robot_root').id
+    robot_yaw_step_rad = math.radians(5.0)
+    initial_quat       = mujoco_data.qpos[3:7].copy()
+    robot_yaw          = get_robot_yaw(mujoco_data)
+    slope_ctrl         = SlopeController(robot_yaw_step_rad=robot_yaw_step_rad)
+    slope_ctrl.set_robot_yaw(robot_yaw)
     ##############################################################################################################################
     text_update_time   = 0.1                            # s
     action_delay_time  = 1.0                            # s
@@ -149,7 +150,7 @@ def main():
 
     initial_ctrl = copy.deepcopy(mujoco_data.ctrl)
     last_action  = np.zeros(joint_number, dtype=np.float32)
-    ray_geomid       = np.zeros(1, dtype=np.int32)
+    last_mujoco_time = 0.0
     last_text_update = 0.0
     is_standing = False
     ray_geomid    = np.zeros(1, dtype=np.int32)
@@ -158,6 +159,17 @@ def main():
         viewer.opt.geomgroup[0] = 0
         while viewer.is_running():
             step_start = time.time()
+            ###########################################
+            if (last_mujoco_time == 0.0) or (mujoco_data.time < last_mujoco_time):
+                slope_ctrl.set_robot_yaw(robot_yaw)
+                set_robot_yaw(mujoco_data, initial_quat, robot_yaw)
+                mujoco.mj_forward(mujoco_model, mujoco_data)
+            elif abs(robot_yaw - slope_ctrl.get_robot_yaw()) > 0.1*robot_yaw_step_rad:
+                robot_yaw = slope_ctrl.get_robot_yaw()
+                set_robot_yaw(mujoco_data, initial_quat, robot_yaw)
+                mujoco.mj_forward(mujoco_model, mujoco_data)
+            last_mujoco_time = copy.deepcopy(mujoco_data.time)
+            ###########################################
 
             joint_pos = mujoco_data.qpos[-joint_number:]
             joint_vel = mujoco_data.qvel[-joint_number:]
@@ -201,13 +213,6 @@ def main():
                 mujoco_data.ctrl[:] = target_ctrl
                 last_action = action.copy()
             ###########################################
-            force_x, force_y, force_mag, force_ang = force_ctrl.get_force()
-            push_force_vec[:] = 0.0
-            push_force_vec[0] = force_x
-            push_force_vec[1] = force_y
-            mujoco_data.xfrc_applied[mujoco_root_body_id] = push_force_vec
-            renderForceArrow(viewer, mujoco_data, mujoco_root_body_id, push_force_vec[:3], force_max)
-            ###########################################
             for _ in range(stepN_per_action):
                 mujoco.mj_step(mujoco_model, mujoco_data)
           
@@ -215,7 +220,6 @@ def main():
                 telemetry_str  = f"Roll:{roll_deg:5.1f}deg | Pitch:{pitch_deg:5.1f}deg | Yaw:{yaw_deg:5.1f}deg\n"
                 telemetry_str += f"Privileged Height:{privileged_height:9.5f}m | Kinematic Height:{kinematic_height:9.5f}m\n"
                 telemetry_str += f"Model: {model_name}\n"
-                telemetry_str += f"Force Magnitude: {force_mag:.1f}N | Force Angle: {force_ang:3.1f}deg"
                 viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100, mujoco.mjtGridPos.mjGRID_TOPRIGHT, 
                                   "TELEMETRY", telemetry_str))
                 last_text_update = copy.deepcopy(mujoco_data.time)
@@ -227,19 +231,11 @@ def main():
             time_until_next_step = delta_t*stepN_per_action - (time.time() - step_start) 
             if time_until_next_step > 0:
                 time.sleep(time_until_next_step)
-    force_ctrl.stop()
 ##################################################################################################################################
-class ArrowKeyForceController:
-    def __init__(self, force_max=5.0):
-        self.mag_scale       = 0.5
-        self.force_ang_res   = 3.0              # deg
-        self.force_ang_swipe = 30               # Hz
-        self.force_max       = force_max        # N
-        self.force_x       = 0.0                # N
-        self.force_y       = 0.0                # N
-        self.force_mag_val = 0.0                # N
-        self.force_ang_val = 0.0                # deg
-        self.last_ang_tick = 0.0
+class SlopeController:
+    def __init__(self, robot_yaw_step_rad=math.radians(5.0)):
+        self.robot_yaw = 0.0
+        self.robot_yaw_step = robot_yaw_step_rad
         self._running = True
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -251,68 +247,46 @@ class ArrowKeyForceController:
         pygame_screen = pygame.display.set_mode((280, 140))
         pygame_font   = pygame.font.Font(None, 24)
         pygame_clock  = pygame.time.Clock()
-
-        self.last_ang_tick = time.monotonic()
         while self._running:
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT:
+            for pygame_event in pygame.event.get():
+                if pygame_event.type == pygame.QUIT:
                     self._running = False
-                elif event.type == pygame.KEYDOWN:
-                    if event.key == pygame.K_w:
-                        self.mag_scale = min(1.0, self.mag_scale + 0.1)
-                    elif event.key == pygame.K_s:
-                        self.mag_scale = max(0.0, self.mag_scale - 0.1)
-                    elif event.key == pygame.K_LEFT:
-                        self.force_ang_val = (self.force_ang_val - self.force_ang_res)%360.0
-                        self.last_ang_tick = time.monotonic()
-                    elif event.key == pygame.K_RIGHT:
-                        self.force_ang_val = (self.force_ang_val + self.force_ang_res)%360.0
-                        self.last_ang_tick = time.monotonic()
-            pygame_now  = time.monotonic()
-            pygame_keys = pygame.key.get_pressed()
-            left_held  = pygame_keys[pygame.K_LEFT]
-            right_held = pygame_keys[pygame.K_RIGHT]
-            hold_period = 1.0/self.force_ang_swipe
-            if (left_held or right_held) and (pygame_now - self.last_ang_tick) >= hold_period:
-                if left_held:
-                    self.force_ang_val = (self.force_ang_val - self.force_ang_res)%360.0
-                if right_held:
-                    self.force_ang_val = (self.force_ang_val + self.force_ang_res)%360.0
-                self.last_ang_tick = pygame_now
-            up_held   = pygame_keys[pygame.K_UP]
-            down_held = pygame_keys[pygame.K_DOWN]
-            force_sign = 0
-            if up_held and not down_held:
-                force_sign = +1
-            elif down_held and not up_held:
-                force_sign = -1
+                elif pygame_event.type == pygame.KEYDOWN:
+                    with self._lock:
+                        if pygame_event.key == pygame.K_RIGHT:
+                            self.robot_yaw -= self.robot_yaw_step
+                        elif pygame_event.key == pygame.K_LEFT:
+                            self.robot_yaw += self.robot_yaw_step
             
-            force_mag   = force_sign*self.force_max*self.mag_scale
-            force_theta = math.radians(self.force_ang_val)
-            force_x     = -force_mag*math.cos(force_theta)
-            force_y     = -force_mag*math.sin(force_theta)
-            with self._lock:
-                self.force_x, self.force_y = force_x, force_y
-            self.force_mag_val = force_mag 
-            
-            pygame_display1 = pygame_font.render("w: increases force magnitude",       True, (255, 255, 255))
-            pygame_display2 = pygame_font.render("s: decreases force magnitude",       True, (255, 255, 255))
-            pygame_display3 = pygame_font.render("left/right: change force direction", True, (255, 255, 255))
-            pygame_display4 = pygame_font.render("up/down: applying force",            True, (255, 255, 255))
+            pygame_display1 = pygame_font.render("left/right: change robot direction", True, (255, 255, 255))
+            pygame_display2 = pygame_font.render("up/down: change slope",              True, (255, 255, 255))
             pygame_screen.fill((0, 0, 0))
             pygame_screen.blit(pygame_display1, (5, 5))
             pygame_screen.blit(pygame_display2, (5, 25))
-            pygame_screen.blit(pygame_display3, (5, 45))
-            pygame_screen.blit(pygame_display4, (5, 65))
-            
             pygame.display.flip()
+
             pygame_clock.tick(60)
         pygame.quit()
-    def get_force(self):
+    def get_robot_yaw(self):
         with self._lock:
-            return self.force_x, self.force_y, self.force_mag_val, self.force_ang_val
+            return self.robot_yaw
+    def set_robot_yaw(self, robot_yaw):
+        with self._lock:
+            self.robot_yaw = robot_yaw
     def stop(self):
         self._running = False
+        self._thread.join()
+def get_robot_yaw(mujoco_data):
+    robot_quat = mujoco_data.qpos[3:7].copy()
+    return math.atan2(2*(robot_quat[0]*robot_quat[3] + robot_quat[1]*robot_quat[2]), 
+                      1 - 2*(pow(robot_quat[2], 2) + pow(robot_quat[3], 2)))
+def set_robot_yaw(mujoco_data, initial_quat, robot_yaw):
+    w1, x1, y1, z1 = np.array([math.cos(robot_yaw/2), 0.0, 0.0, math.sin(robot_yaw/2)])
+    w2, x2, y2, z2 = initial_quat.copy()
+    mujoco_data.qpos[3:7] = [w1*w2 - x1*x2 - y1*y2 - z1*z2,
+                             w1*x2 + x1*w2 + y1*z2 - z1*y2,
+                             w1*y2 - x1*z2 + y1*w2 + z1*x2,
+                             w1*z2 + x1*y2 - y1*x2 + z1*w2]
 ##################################################################################################################################
 if __name__ == '__main__': main()
 

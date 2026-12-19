@@ -495,12 +495,12 @@ class CubicDoggoEnv(gym.Env):
                 residual_hanging_leg_height += (target_height - foot_pos[2])
         if len(self.leg_prefixes) != np.sum(foot_contacts):
             residual_hanging_leg_height /= (len(self.leg_prefixes) - np.sum(foot_contacts))
-        #print("cubic_doggo_mujoco_ppo_stand_train(): contact geom_ids:", 
+        #print("cubic_doggo_mujoco_ppo_slope_train(): contact geom_ids:", 
         #      [[self.mujoco_data.contact[contact_id].geom1, self.mujoco_data.contact[contact_id].geom2] 
         #        for contact_id in range(self.mujoco_data.ncon)])
-        #print("cubic_doggo_mujoco_ppo_stand_train(): contact floor_id/slope_id:", self.mujoco_floor_id, self.mujoco_slope_id)
-        #print("cubic_doggo_mujoco_ppo_stand_train(): contact foot_id/foot_contact:", self.mujoco_foot_ids, foot_contacts)        
-        #print("cubic_doggo_mujoco_ppo_stand_train(): residual_slip:", residual_slip)
+        #print("cubic_doggo_mujoco_ppo_slope_train(): contact floor_id/slope_id:", self.mujoco_floor_id, self.mujoco_slope_id)
+        #print("cubic_doggo_mujoco_ppo_slope_train(): contact foot_id/foot_contact:", self.mujoco_foot_ids, foot_contacts)        
+        #print("cubic_doggo_mujoco_ppo_slope_train(): residual_slip:", residual_slip)
 
 
         obs_dict["z_residual_roll"]        = residual_roll
@@ -679,7 +679,7 @@ def main():
     else:
         ppo_env = make_vec_env(lambda: CubicDoggoEnv(render_mode=render_mode), n_envs=n_envs)
     if policy_model_file == None:
-        print("cubic_doggo_mujoco_ppo_stand_train(): initializing PPO model")
+        print("cubic_doggo_mujoco_ppo_slope_train(): initializing PPO model")
         ppo_env = VecNormalize(ppo_env,
                                norm_obs=True,
                                norm_reward=True,
@@ -703,7 +703,7 @@ def main():
                         gamma=0.99,
                         gae_lambda=0.95)
     else:
-        print("cubic_doggo_mujoco_ppo_stand_train(): continuing PPO model:", policy_model_file)
+        print("cubic_doggo_mujoco_ppo_slope_train(): continuing PPO model:", policy_model_file)
         ppo_env = VecNormalize.load(policy_model_file.replace(".zip", "_vec_norm.pkl"), ppo_env)
         ppo_model = PPO.load(policy_model_file, 
                              env=ppo_env, 
@@ -715,7 +715,7 @@ def main():
         counters_per_env = (np.array(saved_counters) // ppo_env.num_envs).tolist()
         ppo_env.env_method("set_reset_counters", counters_per_env)
 
-    print("cubic_doggo_mujoco_ppo_stand_train(): start training, with "+str(ppo_env.num_envs)+" CPU cores...")
+    print("cubic_doggo_mujoco_ppo_slope_train(): start training, with "+str(ppo_env.num_envs)+" CPU cores...")
     start_time = time.time()
     for ppo_idx in range(ppo_checkpointN-policy_model_idx+int(render_mode == "human")):
         ppo_checkpoint_idx = ppo_idx + policy_model_idx + 1 
@@ -733,14 +733,14 @@ def main():
         total_counters = sum(ppo_env.env_method("get_reset_counters"))
         train_config = {**TRAIN_CONFIG, "reset_counters": total_counters.tolist()}
         ppo_model.save(ppo_model_save_name)
-        print("cubic_doggo_mujoco_ppo_stand_train(): model checkpoint saved:", ppo_model_save_name+".zip")
+        print("cubic_doggo_mujoco_ppo_slope_train(): model checkpoint saved:", ppo_model_save_name+".zip")
         ppo_env.save(ppo_model_save_name+"_vec_norm.pkl")
-        print("cubic_doggo_mujoco_ppo_stand_train(): vector normalization saved:", ppo_model_save_name+"_vec_norm.pkl")
+        print("cubic_doggo_mujoco_ppo_slope_train(): vector normalization saved:", ppo_model_save_name+"_vec_norm.pkl")
         exportPPO_ONNX(ppo_model, ppo_env.observation_space.shape[0], ppo_model_save_name+".onnx", train_config)
-        print("cubic_doggo_mujoco_ppo_stand_train(): model export onnx saved:", ppo_model_save_name+".onnx")
-        print("cubic_doggo_mujoco_ppo_stand_train(): total time used", elapsed_time, "s") 
+        print("cubic_doggo_mujoco_ppo_slope_train(): model export onnx saved:", ppo_model_save_name+".onnx")
+        print("cubic_doggo_mujoco_ppo_slope_train(): total time used", elapsed_time, "s") 
         print("---------------------------------------------------------------------------------------------------------------\n")
-    print("cubic_doggo_mujoco_ppo_stand_train(): end of code")
+    print("cubic_doggo_mujoco_ppo_slope_train(): end of code")
 
 ##################################################################################################################################
 if __name__ == '__main__': main()
