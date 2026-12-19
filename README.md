@@ -196,7 +196,6 @@ Either on Desktop,
     tar -xzf onnxruntime-linux-x64-1.31.0.tgz
     sudo mv onnxruntime-linux-x64-1.31.0 /opt/onnxruntime
 
-
 Or on Raspberry Pi,
 
     sudo apt install nlohmann-json3-dev
@@ -213,6 +212,11 @@ Then,
     source ../CubicDoggo_06Z_env/bin/activate
     colcon build --cmake-clean-first
     source install/setup.bash
+
+To use the stored policies,
+
+    cd ../
+    git clone https://huggingface.co/SphericalCowww/CubicDoggo_06Z_policy
 
 To launch on MuJoCo,
 
