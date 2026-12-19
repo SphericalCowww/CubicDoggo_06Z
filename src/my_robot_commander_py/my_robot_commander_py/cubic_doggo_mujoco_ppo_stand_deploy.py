@@ -146,7 +146,6 @@ def main():
 
     initial_ctrl = copy.deepcopy(mujoco_data.ctrl)
     last_action  = np.zeros(joint_number, dtype=np.float32)
-    ray_geomid       = np.zeros(1, dtype=np.int32)
     last_text_update = 0.0
     is_standing = False
     ray_geomid    = np.zeros(1, dtype=np.int32)
@@ -302,8 +301,8 @@ class ArrowKeyForceController:
             pygame_screen.blit(pygame_display2, (5, 25))
             pygame_screen.blit(pygame_display3, (5, 45))
             pygame_screen.blit(pygame_display4, (5, 65))
-            pygame.display.flip()
             
+            pygame.display.flip()
             pygame_clock.tick(60)
         pygame.quit()
     def get_force(self):
