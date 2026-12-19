@@ -21,14 +21,18 @@ def main():
         joint_names.append('servo2_servo2_padding_'+leg_prefix)
         joint_names.append('servo3_calfFeet_'      +leg_prefix)
 
-    #model_name = 'policy1_force_kinematicHeight'
-    model_name = 'policy2_slopeFixed'
+    #model_name = 'policy10_force_kinematicHeight'
+    #model_name = 'policy20_slopeFixed'
+    model_name = 'policy21_slopeVaried'
+    #model_name = 'policy22_slopeVaried_priveilegedRewards'
     reinforcement_path = get_package_share_directory('my_robot_commander_py')
-    norm_path = os.path.join(reinforcement_path, 'deploy_model', model_name+'_vecNorm.pkl')
-    onnx_path = os.path.join(reinforcement_path, 'deploy_model', model_name+'_model.onnx')
+    reinforcement_path = reinforcement_path.split('/install')[0] + '_policy/'
+    norm_path = os.path.join(reinforcement_path, model_name+'_vecNorm.pkl')
+    onnx_path = os.path.join(reinforcement_path, model_name+'_model.onnx')
 #    model_name = 'cubic_doggo_slope_261023_stand1_4'
 #    norm_path = "/home/cubicdoggo/Documents/CubicDoggo_06Z/ppo_tensorboards/"+model_name+"_vec_norm.pkl"
 #    onnx_path = "/home/cubicdoggo/Documents/CubicDoggo_06Z/ppo_tensorboards/"+model_name+".onnx"
+    json_path = norm_path.replace('.pkl', '.json')
 
     pkg_share_path = get_package_share_directory('my_robot_description')
     xacro_path     = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.urdf.xacro')
@@ -58,14 +62,27 @@ def main():
     action_filter_alpha = env_config["action_filter_alpha"]
     stepN_per_action = env_config["stepN_per_action"]
 
-    exportPKLvecNorm_JSON(norm_path, norm_path.replace('install/my_robot_commander_py/share/', 'src/').replace('.pkl', '.json'))
-    with open(norm_path, 'rb') as file_obj:
-        vec_norm = pickle.load(file_obj) 
-    obs_mean = vec_norm.obs_rms.mean
-    obs_var  = vec_norm.obs_rms.var
-    clip_obs = getattr(vec_norm, 'clip_obs', 10.0)
+    print("cubic_doggo_mujoco_ppo_stand_deploy(): loading model vecNorm file:", onnx_path)
+    obs_mean, obs_var, clip_obs = None, None, None
+    try:
+        norm_data_pkl
+        with open(norm_path, 'rb') as file_obj:
+            norm_data_pkl = pickle.load(file_obj) 
+        obs_mean = norm_data_pkl.obs_rms.mean
+        obs_var  = norm_data_pkl.obs_rms.var
+        clip_obs = getattr(vec_norm, 'clip_obs', 10.0)
+        exportPKLvecNorm_JSON(json_path)
+    except Exception as e:
+        print("cubic_doggo_mujoco_ppo_stand_deploy(): loading vecNorm.pkl failed:", e)
+        print("cubic_doggo_mujoco_ppo_stand_deploy(): switching to vecNorm.json instead")
+        norm_data_json = None
+        with open(json_path, 'r') as file_obj:
+            norm_data_json = json.load(file_obj)
+        obs_mean = np.asarray(norm_data_json['obs_mean'], dtype=np.float32)
+        obs_var  = np.asarray(norm_data_json['obs_var'], dtype=np.float32)
+        clip_obs = float(norm_data_json.get('clip_obs', 10.0))
     def normalize_obs(raw_obs):
-        norm_obs = (raw_obs - obs_mean) / np.sqrt(obs_var + 1e-8)
+        norm_obs = (raw_obs - obs_mean)/np.sqrt(obs_var+1e-8)
         return np.clip(norm_obs, -clip_obs, clip_obs).astype(np.float32)
     ################
     xacro_raw = xacro.process_file(xacro_path)

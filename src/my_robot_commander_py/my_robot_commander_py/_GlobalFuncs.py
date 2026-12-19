@@ -227,15 +227,16 @@ def extractONNXconfig(onnx_path):
 import pickle, json
 def exportPKLvecNorm_JSON(vec_norm_pkl_path, json_save_path):
     print("exportPKLvecNorm_JSON(): loading vector normalization PKL file:", vec_norm_pkl_path)
+    norm_data_pkl = None
     with open(vec_norm_pkl_path, "rb") as file_obj:
-        vec_norm = pickle.load(file_obj)
-    norm_data = {
-        "obs_mean": vec_norm.obs_rms.mean.tolist(),
-        "obs_var":  vec_norm.obs_rms.var.tolist(),
-        "clip_obs": float(getattr(vec_norm, "clip_obs", 10.0)),
+        norm_data_pkl = pickle.load(file_obj)
+    norm_data_json = {
+        "obs_mean": norm_data_pkl.obs_rms.mean.tolist(),
+        "obs_var":  norm_data_pkl.obs_rms.var.tolist(),
+        "clip_obs": float(getattr(norm_data_pkl, "clip_obs", 10.0)),
         "epsilon":  1e-8}
     with open(json_save_path, "w") as file_obj:
-        json.dump(norm_data, file_obj, indent=4)
+        json.dump(norm_data_json, file_obj, indent=4)
     print("exportPKLvecNorm_JSON(): exporting vector normalization to JSON:", json_save_path)
 #############################################################################################################################
 
