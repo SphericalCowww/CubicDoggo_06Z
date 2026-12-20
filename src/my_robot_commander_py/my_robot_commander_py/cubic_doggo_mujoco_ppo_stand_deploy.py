@@ -62,13 +62,13 @@ def main():
     print("cubic_doggo_mujoco_ppo_stand_deploy(): loading model vecNorm file:", onnx_path)
     obs_mean, obs_var, clip_obs = None, None, None
     try:
-        norm_data_pkl
+        norm_data_pkl = None
         with open(norm_path, 'rb') as file_obj:
             norm_data_pkl = pickle.load(file_obj) 
         obs_mean = norm_data_pkl.obs_rms.mean
         obs_var  = norm_data_pkl.obs_rms.var
-        clip_obs = getattr(vec_norm, 'clip_obs', 10.0)
-        exportPKLvecNorm_JSON(json_path)
+        clip_obs = getattr(norm_data_pkl, 'clip_obs', 10.0)
+        exportPKLvecNorm_JSON(norm_path, json_path)
     except Exception as e:
         print("cubic_doggo_mujoco_ppo_stand_deploy(): loading vecNorm.pkl failed:", e)
         print("cubic_doggo_mujoco_ppo_stand_deploy(): switching to vecNorm.json instead")

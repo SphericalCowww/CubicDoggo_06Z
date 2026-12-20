@@ -22,9 +22,9 @@ def main():
         joint_names.append('servo3_calfFeet_'      +leg_prefix)
 
     #model_name = 'policy10_force_kinematicHeight'
-    model_name = 'policy20_slopeFixed'
-    #model_name = 'policy21_slopeVaried'
-    #model_name = 'policy22_slopeVaried_priveilegedRewards'
+    #model_name = 'policy20_slopeFixed'
+    #model_name = 'policy21_slopeVaried_observedRewards'
+    model_name = 'policy22_slopeVaried_privilegedRewards'
     reinforcement_path = get_package_share_directory('my_robot_commander_py')
     reinforcement_path = reinforcement_path.split('/install')[0] + '_policy/'
     norm_path = os.path.join(reinforcement_path, model_name+'_vecNorm.pkl')
@@ -37,7 +37,8 @@ def main():
     pkg_share_path = get_package_share_directory('my_robot_description')
     xacro_path     = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.urdf.xacro')
     #mjcf_path      = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.mujoco.ppo_stand.xml')
-    mjcf_path      = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.mujoco.ppo_slope.xml')
+    #mjcf_path      = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.mujoco.ppo_slope.xml')
+    mjcf_path      = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var.xml')
     usdf_file      =                                      'cubic_doggo.mujoco.urdf'
 
     ################
@@ -65,13 +66,13 @@ def main():
     print("cubic_doggo_mujoco_ppo_stand_deploy(): loading model vecNorm file:", onnx_path)
     obs_mean, obs_var, clip_obs = None, None, None
     try:
-        norm_data_pkl
+        norm_data_pkl = None
         with open(norm_path, 'rb') as file_obj:
             norm_data_pkl = pickle.load(file_obj) 
         obs_mean = norm_data_pkl.obs_rms.mean
         obs_var  = norm_data_pkl.obs_rms.var
-        clip_obs = getattr(vec_norm, 'clip_obs', 10.0)
-        exportPKLvecNorm_JSON(json_path)
+        clip_obs = getattr(norm_data_pkl, 'clip_obs', 10.0)
+        exportPKLvecNorm_JSON(norm_path, json_path)
     except Exception as e:
         print("cubic_doggo_mujoco_ppo_stand_deploy(): loading vecNorm.pkl failed:", e)
         print("cubic_doggo_mujoco_ppo_stand_deploy(): switching to vecNorm.json instead")
@@ -137,11 +138,17 @@ def main():
             pinocchio_joint_v_idx = pinocchio_model.joints[pinocchio_joint_id].idx_v
             pinocchio_joint_mappings.append((mujoco_joint_q_idx, mujoco_joint_v_idx, pinocchio_joint_q_idx,pinocchio_joint_v_idx))
     ################
-    robot_yaw_step_rad = math.radians(5.0)
-    initial_quat       = mujoco_data.qpos[3:7].copy()
-    robot_yaw          = get_robot_yaw(mujoco_data)
-    slope_ctrl         = SlopeController(robot_yaw_step_rad=robot_yaw_step_rad)
+    robot_yaw_step_rad   = math.radians(5.0)
+    slope_angle_step_rad = math.radians(0.5)
+
+    initial_quat = mujoco_data.qpos[3:7].copy()
+    robot_yaw    = get_robot_yaw(mujoco_data)
+    mujoco_slope_id      = mujoco.mj_name2id(mujoco_model, mujoco.mjtObj.mjOBJ_GEOM, 'slope')
+    mujoco_slope_ref_pos = mujoco_model.geom_pos[mujoco_slope_id, :].copy()
+    slope_angle          = 0.0
+    slope_ctrl = SlopeController(robot_yaw_step_rad=robot_yaw_step_rad, slope_angle_step_rad=slope_angle_step_rad)
     slope_ctrl.set_robot_yaw(robot_yaw)
+    slope_ctrl.set_slope_angle(slope_angle)
     ##############################################################################################################################
     text_update_time   = 0.1                            # s
     action_delay_time  = 1.0                            # s
@@ -162,11 +169,17 @@ def main():
             ###########################################
             if (last_mujoco_time == 0.0) or (mujoco_data.time < last_mujoco_time):
                 slope_ctrl.set_robot_yaw(robot_yaw)
-                set_robot_yaw(mujoco_data, initial_quat, robot_yaw)
+                mujoco_set_robot_yaw(mujoco_data, initial_quat, robot_yaw)
+                slope_ctrl.set_slope_angle(slope_angle)
+                mujoco_set_slope_angle(mujoco_model, mujoco_slope_id, mujoco_slope_ref_pos, slope_angle)
                 mujoco.mj_forward(mujoco_model, mujoco_data)
             elif abs(robot_yaw - slope_ctrl.get_robot_yaw()) > 0.1*robot_yaw_step_rad:
                 robot_yaw = slope_ctrl.get_robot_yaw()
-                set_robot_yaw(mujoco_data, initial_quat, robot_yaw)
+                mujoco_set_robot_yaw(mujoco_data, initial_quat, robot_yaw)
+                mujoco.mj_forward(mujoco_model, mujoco_data)
+            elif abs(slope_angle - slope_ctrl.get_slope_angle()) > 0.1*slope_angle_step_rad:
+                slope_angle = slope_ctrl.get_slope_angle()
+                mujoco_set_slope_angle(mujoco_model, mujoco_slope_id, mujoco_slope_ref_pos, slope_angle)
                 mujoco.mj_forward(mujoco_model, mujoco_data)
             last_mujoco_time = copy.deepcopy(mujoco_data.time)
             ###########################################
@@ -217,8 +230,10 @@ def main():
                 mujoco.mj_step(mujoco_model, mujoco_data)
           
             if (mujoco_data.time - last_text_update) > text_update_time:
+                slope_angle_deg = math.degrees(slope_angle)
                 telemetry_str  = f"Roll:{roll_deg:5.1f}deg | Pitch:{pitch_deg:5.1f}deg | Yaw:{yaw_deg:5.1f}deg\n"
                 telemetry_str += f"Privileged Height:{privileged_height:9.5f}m | Kinematic Height:{kinematic_height:9.5f}m\n"
+                telemetry_str += f"Slope Angle:{slope_angle_deg:5.1f}deg\n"
                 telemetry_str += f"Model: {model_name}\n"
                 viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100, mujoco.mjtGridPos.mjGRID_TOPRIGHT, 
                                   "TELEMETRY", telemetry_str))
@@ -233,9 +248,11 @@ def main():
                 time.sleep(time_until_next_step)
 ##################################################################################################################################
 class SlopeController:
-    def __init__(self, robot_yaw_step_rad=math.radians(5.0)):
+    def __init__(self, robot_yaw_step_rad=math.radians(5.0), slope_angle_step_rad=math.radians(1.0)):
         self.robot_yaw = 0.0
         self.robot_yaw_step = robot_yaw_step_rad
+        self.slope_angle = 0.0
+        self.slope_angle_step = slope_angle_step_rad
         self._running = True
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -257,7 +274,10 @@ class SlopeController:
                             self.robot_yaw -= self.robot_yaw_step
                         elif pygame_event.key == pygame.K_LEFT:
                             self.robot_yaw += self.robot_yaw_step
-            
+                        elif pygame_event.key == pygame.K_UP:
+                            self.slope_angle -= self.slope_angle_step
+                        elif pygame_event.key == pygame.K_DOWN:
+                            self.slope_angle += self.slope_angle_step
             pygame_display1 = pygame_font.render("left/right: change robot direction", True, (255, 255, 255))
             pygame_display2 = pygame_font.render("up/down: change slope",              True, (255, 255, 255))
             pygame_screen.fill((0, 0, 0))
@@ -273,6 +293,12 @@ class SlopeController:
     def set_robot_yaw(self, robot_yaw):
         with self._lock:
             self.robot_yaw = robot_yaw
+    def get_slope_angle(self):
+        with self._lock:
+            return self.slope_angle
+    def set_slope_angle(self, slope_angle):
+        with self._lock:
+            self.slope_angle = slope_angle
     def stop(self):
         self._running = False
         self._thread.join()
@@ -280,13 +306,21 @@ def get_robot_yaw(mujoco_data):
     robot_quat = mujoco_data.qpos[3:7].copy()
     return math.atan2(2*(robot_quat[0]*robot_quat[3] + robot_quat[1]*robot_quat[2]), 
                       1 - 2*(pow(robot_quat[2], 2) + pow(robot_quat[3], 2)))
-def set_robot_yaw(mujoco_data, initial_quat, robot_yaw):
+def mujoco_set_robot_yaw(mujoco_data, initial_quat, robot_yaw):
     w1, x1, y1, z1 = np.array([math.cos(robot_yaw/2), 0.0, 0.0, math.sin(robot_yaw/2)])
     w2, x2, y2, z2 = initial_quat.copy()
     mujoco_data.qpos[3:7] = [w1*w2 - x1*x2 - y1*y2 - z1*z2,
                              w1*x2 + x1*w2 + y1*z2 - z1*y2,
                              w1*y2 - x1*z2 + y1*w2 + z1*x2,
                              w1*z2 + x1*y2 - y1*x2 + z1*w2]
+def mujoco_set_slope_angle(mujoco_model, mujoco_slope_id, mujoco_slope_ref_pos, slope_angle):
+    if mujoco_model.geom_type[mujoco_slope_id] != mujoco.mjtGeom.mjGEOM_SPHERE:
+        return
+    sphere_radius = mujoco_model.geom_size[mujoco_slope_id, 0]
+    slope_x_shift = sphere_radius*np.sin(slope_angle)
+    slope_z_shift = sphere_radius*(1.0 - np.cos(slope_angle))
+    mujoco_model.geom_pos[mujoco_slope_id, 0] = mujoco_slope_ref_pos[0] + slope_x_shift
+    mujoco_model.geom_pos[mujoco_slope_id, 2] = mujoco_slope_ref_pos[2] + slope_z_shift
 ##################################################################################################################################
 if __name__ == '__main__': main()
 

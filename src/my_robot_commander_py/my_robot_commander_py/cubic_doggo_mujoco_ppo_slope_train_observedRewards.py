@@ -81,7 +81,7 @@ TRAIN_CONFIG = {
             "target_pitch":                             0.0,                        # rad
             #"target_height":                            0.14984, "height_def": "kinematic", # m
             "target_height":                            0.15689, "height_def": "privileged", # m
-            "reward_roll_pitch_scale":                  1.0,
+            "reward_roll_pitch_scale":                  2.0,
             "reward_roll_pitch_sigma":                  np.pi/45,                   # ~rad
             "reward_height_scale":                      1.0,
             "reward_height_sigma":                      0.03,                       # m
@@ -418,7 +418,7 @@ class CubicDoggoEnv(gym.Env):
         target_height             = TRAIN_CONFIG["target_height"]
 
         reward_roll_pitch_scale     = TRAIN_CONFIG["reward_roll_pitch_scale"]
-        reward_roll_pitch_sigma     = TRAIN_CONFIG["reward_roll_pitch_sigma"]          #/self.rew_pen_schedule
+        reward_roll_pitch_sigma     = TRAIN_CONFIG["reward_roll_pitch_sigma"]          /self.rew_pen_schedule
         reward_height_scale         = TRAIN_CONFIG["reward_height_scale"]
         reward_height_sigma         = TRAIN_CONFIG["reward_height_sigma"]              #/self.rew_pen_schedule
         reward_survival_scale       = TRAIN_CONFIG["reward_survival_scale"]

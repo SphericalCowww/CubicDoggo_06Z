@@ -33,8 +33,8 @@ TRAIN_CONFIG = {
                         
             "toggle_slope_var":  True,
             "mjcf_path":  os.path.join(PKG_SHARE_PATH, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var.xml'),
-            "policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope_prv_var1_",
-            #"policy_model_name": "cubic_doggo_261023_slope_prv_var1_",
+            "policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope_prv_var0_",
+            #"policy_model_name": "cubic_doggo_261207_slope_var1_",
 
             "rand_seed":                                1,
             "ppo_stepN":                                1_000_000,                  # minimum is n_envs*n_steps, 16*2048 = 32768
@@ -81,7 +81,7 @@ TRAIN_CONFIG = {
             "target_pitch":                             0.0,                        # rad
             #"target_height":                            0.14984, "height_def": "kinematic", # m
             "target_height":                            0.15689, "height_def": "privileged", # m
-            "reward_roll_pitch_scale":                  1.0,
+            "reward_roll_pitch_scale":                  2.0,
             "reward_roll_pitch_sigma":                  np.pi/45,                   # ~rad
             "reward_height_scale":                      1.0,
             "reward_height_sigma":                      0.03,                       # m
@@ -432,7 +432,7 @@ class CubicDoggoEnv(gym.Env):
         target_height             = TRAIN_CONFIG["target_height"]
 
         reward_roll_pitch_scale     = TRAIN_CONFIG["reward_roll_pitch_scale"]
-        reward_roll_pitch_sigma     = TRAIN_CONFIG["reward_roll_pitch_sigma"]          #/self.rew_pen_schedule
+        reward_roll_pitch_sigma     = TRAIN_CONFIG["reward_roll_pitch_sigma"]          /self.rew_pen_schedule
         reward_height_scale         = TRAIN_CONFIG["reward_height_scale"]
         reward_height_sigma         = TRAIN_CONFIG["reward_height_sigma"]              #/self.rew_pen_schedule
         reward_survival_scale       = TRAIN_CONFIG["reward_survival_scale"]

@@ -51,7 +51,8 @@
               contype="0" conaffinity="0"  group="2"/>
         <geom name="forest_wall_front4" type="plane" size="1.5 0.75 0.3" pos="-4.5 6 0.75" euler="1.5708 0 0" material="forest_p1_mat"  
               contype="0" conaffinity="0"  group="2"/>
-        <geom name="slope" type="sphere" size="40" pos="0 0 -39.8" material="mushroom_mat" friction="2.0 0.005 0.0001" 
+        <geom name="slope" type="sphere" size="40" pos="0 0 -39.8" material="mushroom_mat" 
+              friction="2.0 0.005 0.0001" solref="0.05 1" solimp="0.9 0.95 0.001" 
               contype="1" conaffinity="1" group="2"/> 
         <!--geom name="slope" type="sphere" size="20" pos="4 0 -19.396" material="mushroom_mat" friction="2.0 0.005 0.0001" 
               contype="1" conaffinity="1" group="2"/-->
@@ -64,7 +65,7 @@
     </worldbody>
 
     <keyframe>
-        <key name="initial_condition" qpos="0 0 0.55 0 -0.707 0.707 0  
+        <key name="initial_condition" qpos="0 0 0.4 0 -0.707 0.707 0  
                                             3.14 1.97 2.59 2.59  3.14 4.32 3.69 3.69
                                             3.14 1.97 2.59 2.59  3.14 4.32 3.69 3.69" 
                                       ctrl="3.14 1.97 2.59       3.14 4.32 3.69
