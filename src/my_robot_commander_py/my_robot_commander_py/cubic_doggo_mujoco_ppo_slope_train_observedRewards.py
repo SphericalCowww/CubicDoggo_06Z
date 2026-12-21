@@ -34,7 +34,7 @@ TRAIN_CONFIG = {
             "toggle_slope_var":  True,
             "mjcf_path":         os.path.join(PKG_SHARE_PATH, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var.xml'),
             "policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope_obs_var0_",
-            #"policy_model_name": "cubic_doggo_261023_slope_obs_var1_",
+            #"policy_model_name": "cubic_doggo_261220_slope_obs_var0_",
 
             "rand_seed":                                1,
             "ppo_stepN":                                1_000_000,                  # minimum is n_envs*n_steps, 16*2048 = 32768
@@ -84,7 +84,7 @@ TRAIN_CONFIG = {
             "reward_roll_pitch_scale":                  2.0,
             "reward_roll_pitch_sigma":                  np.pi/45,                   # ~rad
             "reward_height_scale":                      1.0,
-            "reward_height_sigma":                      0.03,                       # m
+            "reward_height_sigma":                      0.05,                       # m
             "reward_survival_scale":                    0.2,
             "reward_feet_contact_scale":                0.4,                        # reward on number of feet contact to ground
             "penalty_joint_vel_scale":                  1.0E-2,
@@ -236,15 +236,13 @@ class CubicDoggoEnv(gym.Env):
         self.term_data = {term_key:False for term_key in self.term_keys}
         self.reset_counters = np.zeros(1 + len(self.term_keys), dtype=np.int64)
 
-        self.privileged_height       = None
-        self.kinematic_height        = None
-        self.privileged_height_scale = 1.0
+        self.privileged_height = None
+        self.kinematic_height  = None
         if self.mujoco_model.geom_type[self.mujoco_slope_id] == mujoco.mjtGeom.mjGEOM_BOX:
             mujoco_rot_matrix = np.zeros(9)
             mujoco.mju_quat2Mat(mujoco_rot_matrix, self.mujoco_model.geom_quat[self.mujoco_slope_id])
             mujoco_rot_matrix = mujoco_rot_matrix.reshape(3, 3)
             slope_angle = Rotation.from_matrix(mujoco_rot_matrix).as_euler('xyz')[1]
-            self.privileged_height_scale = np.cos(slope_angle)
     def _get_obs(self):
         joint_pos = self.mujoco_data.qpos[-self.joint_number:].copy()
         joint_vel = self.mujoco_data.qvel[-self.joint_number:].copy()
@@ -283,7 +281,6 @@ class CubicDoggoEnv(gym.Env):
         rayCast_distance = mujoco.mj_ray(m=self.mujoco_model, d=self.mujoco_data, pnt=mujoco_base_curr, vec=[0.0, 0.0, -1.0],
                                          geomgroup=None, flg_static=1, bodyexclude=mujoco_base_id, geomid=self.ray_geom_id)
         self.privileged_height  = rayCast_distance if rayCast_distance >= 0 else mujoco_base_curr[2]
-        self.privileged_height *= self.privileged_height_scale
 
         observations = None
         if self.height_def == "kinematic":
@@ -342,7 +339,6 @@ class CubicDoggoEnv(gym.Env):
                     slope_z_shift = sphere_radius*(1.0 - np.cos(slope_angle))
                     self.mujoco_model.geom_pos[self.mujoco_slope_id, 0] = self.mujoco_slope_ref_pos[0] + slope_x_shift
                     self.mujoco_model.geom_pos[self.mujoco_slope_id, 2] = self.mujoco_slope_ref_pos[2] + slope_z_shift
-                    self.privileged_height_scale = np.cos(slope_angle)
 
         if self.skip_first_stepN > 0:
             for _ in range(self.skip_first_stepN):

@@ -23,8 +23,8 @@ def main():
 
     #model_name = 'policy10_force_kinematicHeight'
     #model_name = 'policy20_slopeFixed'
-    #model_name = 'policy21_slopeVaried_observedRewards'
-    model_name = 'policy22_slopeVaried_privilegedRewards'
+    model_name = 'policy21_slopeVaried_observedRewards'
+    #model_name = 'policy22_slopeVaried_privilegedRewards'
     reinforcement_path = get_package_share_directory('my_robot_commander_py')
     reinforcement_path = reinforcement_path.split('/install')[0] + '_policy/'
     norm_path = os.path.join(reinforcement_path, model_name+'_vecNorm.pkl')
