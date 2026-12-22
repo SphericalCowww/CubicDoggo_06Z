@@ -80,7 +80,8 @@ TRAIN_CONFIG = {
             "target_roll":                              0.0,                        # rad
             "target_pitch":                             0.0,                        # rad
             #"target_height":                            0.14984, "height_def": "kinematic", # m
-            "target_height":                            0.15689, "height_def": "privileged", # m
+            #"target_height":                            0.15689, "height_def": "privileged", # m
+            "target_height":                            0.155, "height_def": "privileged", # m
             "reward_roll_pitch_scale":                  2.0,
             "reward_roll_pitch_sigma":                  np.pi/45,                   # ~rad
             "reward_height_scale":                      1.0,
@@ -464,8 +465,8 @@ class CubicDoggoEnv(gym.Env):
         residual_height             = np.square(sim_height - target_height)
         residual_pos                = np.square(sim_joint_pos - self.initial_ctrl)
         residual_leg_torque         = np.std(sim_leg_torque)
-        residual_vel                = 0.0
-        residual_action             = 0.0
+        residual_vel                = np.zeros(self.joint_number)
+        residual_action             = np.zeros(self.action_space.shape, dtype=np.float32)
         residual_slip               = 0.0
         residual_hanging_leg_height = 0.0
         if self.first_step_after_reset == False:
@@ -503,9 +504,12 @@ class CubicDoggoEnv(gym.Env):
         obs_dict["z_residual_pitch"]       = residual_pitch
         obs_dict["z_residual_orientation"] = residual_orientation
         obs_dict["z_residual_height"]      = residual_height
-        obs_dict["z_residual_pos"]         = residual_pos
-        obs_dict["z_residual_vel"]         = residual_vel
-        obs_dict["z_residual_action"]      = residual_action
+        for obs_idx in range(len(residual_pos)):
+            obs_dict["z_residual_pos"+str(obs_idx)] = residual_pos[obs_idx]
+        for obs_idx in range(len(residual_vel)):
+            obs_dict["z_residual_vel"+str(obs_idx)] = residual_vel[obs_idx]
+        for obs_idx in range(len(residual_action)):
+            obs_dict["z_residual_action"+str(obs_idx)] = residual_action[obs_idx]
         obs_dict["z_residual_slip"]        = residual_slip
         infos_dict["obs_dict"] = obs_dict
         ### 
