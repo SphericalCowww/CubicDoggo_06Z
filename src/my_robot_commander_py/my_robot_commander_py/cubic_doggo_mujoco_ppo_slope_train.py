@@ -28,20 +28,20 @@ TRAIN_CONFIG = {
 
             #"toggle_slope_var":  False,
             #"mjcf_path":  os.path.join(PKG_SHARE_PATH, 'urdf', 'cubic_doggo.mujoco.ppo_slope.xml'),
-            #"policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope_prv1_",
-            #"policy_model_name": "cubic_doggo_261023_slope_prv1_",
+            #"policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope0_",
+            #"policy_model_name": "cubic_doggo_261023_slope0_",
                         
             "toggle_slope_var":  True,
             "mjcf_path":  os.path.join(PKG_SHARE_PATH, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var.xml'),
-            "policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope_prv_var0_",
-            #"policy_model_name": "cubic_doggo_261207_slope_var1_",
+            "policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope_var0_",
+            #"policy_model_name": "cubic_doggo_261207_slope_var0_",
 
             "rand_seed":                                1,
             "ppo_stepN":                                1_000_000,                  # minimum is n_envs*n_steps, 16*2048 = 32768
             "ppo_checkpointN":                          150,
-            "curriculum_maxN":                          1_000_000 * 100,             # when curriculum arrives at final value
+            "curriculum_maxN":                          1_000_000 * 100,            # when curriculum arrives at final value
             "learning_rate":                            1.0E-5,
-            "entropy_coefficient":                      0.02,                       # determine exploration rate
+            "entropy_coefficient":                      0.0,                        # determine exploration rate
             
             "joint_number":                             12,
             "gyro_number":                              3,
@@ -79,11 +79,10 @@ TRAIN_CONFIG = {
 
             "target_roll":                              0.0,                        # rad
             "target_pitch":                             0.0,                        # rad
-            #"target_height":                            0.14984, "height_def": "kinematic", # m
-            #"target_height":                            0.15689, "height_def": "privileged", # m
-            "target_height":                            0.155, "height_def": "privileged", # m
+            #"target_height":                            0.15689, # m
+            "target_height":                            0.155, # m
             "reward_roll_pitch_scale":                  2.0,
-            "reward_roll_pitch_sigma":                  np.pi/45,                   # ~rad
+            "reward_roll_pitch_sigma":                  np.pi/45,                   # ~rad, watch out for the schedule
             "reward_height_scale":                      1.0,
             "reward_height_sigma":                      0.05,                       # m
             "reward_survival_scale":                    0.2,
@@ -114,10 +113,9 @@ class CubicDoggoEnv(gym.Env):
         self.render_mode = render_mode
         self.viewer      = None
 
-        self.height_def   = TRAIN_CONFIG["height_def"]
         self.joint_number = TRAIN_CONFIG["joint_number"]
         self.gyro_number  = TRAIN_CONFIG["gyro_number"]
-        self.obs_dim      = self.joint_number + self.joint_number + self.gyro_number + 2 + int(self.height_def == "kinematic")
+        self.obs_dim      = self.joint_number + self.joint_number + self.gyro_number + 2
 
         self.time_per_step     = TRAIN_CONFIG["time_per_step"]
         self.stepN_per_action  = TRAIN_CONFIG["stepN_per_action"]
@@ -237,8 +235,8 @@ class CubicDoggoEnv(gym.Env):
         self.term_data = {term_key:False for term_key in self.term_keys}
         self.reset_counters = np.zeros(1 + len(self.term_keys), dtype=np.int64)
 
-        self.privileged_height       = None
-        self.kinematic_height        = None
+        self.privileged_height = None
+        self.kinematic_height  = None
         if self.mujoco_model.geom_type[self.mujoco_slope_id] == mujoco.mjtGeom.mjGEOM_BOX:
             mujoco_rot_matrix = np.zeros(9)
             mujoco.mju_quat2Mat(mujoco_rot_matrix, self.mujoco_model.geom_quat[self.mujoco_slope_id])
@@ -283,12 +281,8 @@ class CubicDoggoEnv(gym.Env):
                                          geomgroup=None, flg_static=1, bodyexclude=mujoco_base_id, geomid=self.ray_geom_id)
         self.privileged_height  = rayCast_distance if rayCast_distance >= 0 else mujoco_base_curr[2]
 
-        observations = None
-        if self.height_def == "kinematic":
-            observations = np.concatenate([joint_pos, joint_vel, imu_gyro,
-                                          [imu_roll_rad, imu_pitch_rad, self.kinematic_height]]).astype(np.float32)
-        elif self.height_def == "privileged": 
-            observations = np.concatenate([joint_pos, joint_vel, imu_gyro, [imu_roll_rad, imu_pitch_rad]]).astype(np.float32)
+        ###
+        observations = np.concatenate([joint_pos, joint_vel, imu_gyro, [imu_roll_rad, imu_pitch_rad]]).astype(np.float32)
         return observations
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -374,31 +368,26 @@ class CubicDoggoEnv(gym.Env):
     
         for _ in range(self.stepN_per_action):
             mujoco.mj_step(self.mujoco_model, self.mujoco_data)
-        ###
+        ### observed parameters
         obs_dict = {}
         observations = self._get_obs()
         post_gyro_index = 2*self.joint_number + self.gyro_number
-        data_joint_pos        = observations[0:self.joint_number]
-        data_joint_vel        = observations[self.joint_number:(2*self.joint_number)]
-        data_gyro             = observations[(2*self.joint_number):post_gyro_index]
-        data_roll, data_pitch = observations[post_gyro_index:(post_gyro_index+2)] 
-        if self.height_def == "kinematic":
-            data_height = observations[-1]
-        elif self.height_def == "privileged":
-            data_height = self.privileged_height
-        for obs_idx in range(len(data_joint_pos)):
-            obs_dict["y_data_joint_pos"+str(obs_idx)] = data_joint_pos[obs_idx]
-        for obs_idx in range(len(data_joint_vel)):
-            obs_dict["y_data_joint_vel"+str(obs_idx)] = data_joint_vel[obs_idx]
-        for obs_idx in range(len(data_gyro)):
-            obs_dict["data_gyro"+str(obs_idx)] = data_gyro[obs_idx]
-        obs_dict["data_roll"]   = data_roll
-        obs_dict["data_pitch"]  = data_pitch
-        obs_dict["data_height"] = data_height
-        obs_dict["kinematic_height"]  = self.kinematic_height
-        obs_dict["privileged_height"] = self.privileged_height 
+        obs_joint_pos        = observations[0:self.joint_number]
+        obs_joint_vel        = observations[self.joint_number:(2*self.joint_number)]
+        obs_gyro             = observations[(2*self.joint_number):post_gyro_index]
+        obs_roll, obs_pitch = observations[post_gyro_index:(post_gyro_index+2)] 
+        obs_height = self.kinematic_height
+        for obs_idx in range(len(obs_joint_pos)):
+            obs_dict["y_obs_joint_pos"+str(obs_idx)] = obs_joint_pos[obs_idx]
+        for obs_idx in range(len(obs_joint_vel)):
+            obs_dict["y_obs_joint_vel"+str(obs_idx)] = obs_joint_vel[obs_idx]
+        for obs_idx in range(len(obs_gyro)):
+            obs_dict["obs_gyro"+str(obs_idx)] = obs_gyro[obs_idx]
+        obs_dict["obs_roll"]   = obs_roll
+        obs_dict["obs_pitch"]  = obs_pitch
+        obs_dict["obs_height"] = obs_height
         
-        # privileged parameters
+        ### privileged parameters
         sim_joint_pos = self.mujoco_data.qpos[-self.joint_number:]
         sim_joint_vel = self.mujoco_data.qvel[-self.joint_number:]
         sim_gyro      = self.mujoco_data.sensor('gyro').data
@@ -516,12 +505,12 @@ class CubicDoggoEnv(gym.Env):
         reward_dict = {}
         reward_roll_pitch     = reward_roll_pitch_scale*np.exp(-residual_orientation/(2*np.square(reward_roll_pitch_sigma)))
         reward_height         = reward_height_scale*np.exp(-residual_height/(2*np.square(reward_height_sigma)))
-        reward_survival       = reward_survival_scale       # flat alive bonus. Reward already accumulates over step alive
-        reward_feet_contact   = reward_feet_contact_scale  *(np.sum(foot_contacts)/4.0)
-        reward_dict["reward_roll_pitch"]     = reward_roll_pitch
-        reward_dict["reward_height"]         = reward_height
-        reward_dict["reward_survival"]       = reward_survival
-        reward_dict["reward_feet_contact"]   = reward_feet_contact
+        reward_survival       = reward_survival_scale       # Flat staying alive bonus. Reward already accumulates over step alive
+        reward_feet_contact   = reward_feet_contact_scale*(np.sum(foot_contacts)/4.0)
+        reward_dict["reward_roll_pitch"]   = reward_roll_pitch
+        reward_dict["reward_height"]       = reward_height
+        reward_dict["reward_survival"]     = reward_survival
+        reward_dict["reward_feet_contact"] = reward_feet_contact
         reward_dict["penalty_joint_vel"]      = -penalty_joint_vel_scale     *np.sum(np.square(sim_joint_vel))
         reward_dict["penalty_joint_acc"]      = -penalty_joint_acc_scale     *np.sum(residual_vel)
         reward_dict["penalty_ang_vel"]        = -penalty_ang_vel_scale       *np.sum(np.square(sim_gyro))
@@ -540,13 +529,12 @@ class CubicDoggoEnv(gym.Env):
         infos_dict["reward_dict"] = reward_dict
 
         reward_ratio_dict = {}
-        reward_ratio_dict["reward_roll_pitch_ratio"]     = reward_dict["reward_roll_pitch"]    /reward_roll_pitch_scale
-        reward_ratio_dict["reward_height_ratio"]         = reward_dict["reward_height"]        /reward_height_scale
-        reward_ratio_dict["reward_survival_ratio"]       = reward_dict["reward_survival"]      /reward_survival_scale
-        reward_ratio_dict["reward_feet_contact_ratio"]   = reward_dict["reward_feet_contact"]  /reward_feet_contact_scale
+        reward_ratio_dict["reward_roll_pitch_ratio"]   = reward_dict["reward_roll_pitch"]  /reward_roll_pitch_scale
+        reward_ratio_dict["reward_height_ratio"]       = reward_dict["reward_height"]      /reward_height_scale
+        reward_ratio_dict["reward_survival_ratio"]     = reward_dict["reward_survival"]    /reward_survival_scale
+        reward_ratio_dict["reward_feet_contact_ratio"] = reward_dict["reward_feet_contact"]/reward_feet_contact_scale
         reward_ratio_dict["reward__full_ratio"] = reward/(reward_roll_pitch_scale + reward_height_scale + reward_survival_scale + 
                                                           reward_feet_contact_scale)
-        
         infos_dict["reward_ratio_dict"] = reward_ratio_dict
 
         self.last_joint_vel = sim_joint_vel.copy()
@@ -557,10 +545,12 @@ class CubicDoggoEnv(gym.Env):
             self.camera_initialized = False
             self.last_text_update = 0.0 
         if (self.mujoco_data.time - self.last_text_update) > self.text_update_time: 
-            data_roll_deg, data_pitch_deg = math.degrees(data_roll),  math.degrees(data_pitch)
-            telemetry_str  = f"Roll:{data_roll_deg:9.5f}deg | Pitch:{data_pitch_deg:9.5f}deg | Height:{data_height:9.5f}m | "
-            telemetry_str += f"Time:{self.mujoco_data.time:9.5f}s\n"
-            telemetry_str += f"Reward: Roll_Pitch:{reward_roll_pitch:9.5f} | Height:{reward_height:9.5f} "
+            obs_roll_deg, obs_pitch_deg = math.degrees(obs_roll), math.degrees(obs_pitch)
+            sim_roll_deg, sim_pitch_deg = math.degrees(sim_roll), math.degrees(sim_pitch)
+            telemetry_str  = f"Obs: Roll:{obs_roll_deg:9.5f}deg | Pitch:{obs_pitch_deg:9.5f}deg | Height:{obs_height:9.5f}m\n"
+            telemetry_str += f"Sim: Roll:{sim_roll_deg:9.5f}deg | Pitch:{sim_pitch_deg:9.5f}deg | Height:{sim_height:9.5f}m\n"
+            telemetry_str += f"Time:{self.mujoco_data.time:9.5f}s, "
+            telemetry_str += f"Reward: Roll_Pitch:{reward_roll_pitch:9.5f} | Height:{reward_height:9.5f}"
             if self.render_mode == "human":
                 self.viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100, mujoco.mjtGridPos.mjGRID_TOPRIGHT,
                                       "TELEMETRY", telemetry_str))
@@ -600,7 +590,7 @@ class CurriculumSchedulingCallback(BaseCallback):
         ############################################################################## curriculum scheduling
         obs_noise_scale, init_var_scale,  rew_pen_scale, pos_init_scale, push_force_scale = 0.0, 0.0, 0.0, 0.0, 0.0
         if TRAIN_CONFIG["toggle_obs_noise_schedule"] == True:
-            obs_noise_scale = min(1.0, 2*progress_ratio)
+            obs_noise_scale = max(0.0, 2*progress_ratio - 1.0)
             self.training_env.env_method("set_obs_noise_schedule", obs_noise_scale)
         if TRAIN_CONFIG["toggle_init_var_schedule"] == True:
             init_var_scale = min(1.0, 2*progress_ratio)
@@ -665,11 +655,11 @@ def main():
                          net_arch=dict(pi=[256, 256, 128],                  # Policy/Actor network layers
                                        vf=[256, 256, 128]))                 # Value/Critic network layers
     ##############################################################################
-    rand_seed           = TRAIN_CONFIG["rand_seed"]
-    ppo_stepN           = TRAIN_CONFIG["ppo_stepN"]
-    ppo_checkpointN     = TRAIN_CONFIG["ppo_checkpointN"]
-    curriculum_maxN     = TRAIN_CONFIG["curriculum_maxN"]
-    
+    rand_seed       = TRAIN_CONFIG["rand_seed"]
+    ppo_stepN       = TRAIN_CONFIG["ppo_stepN"]
+    ppo_checkpointN = TRAIN_CONFIG["ppo_checkpointN"]
+    curriculum_maxN = TRAIN_CONFIG["curriculum_maxN"]
+ 
     learning_rate       = TRAIN_CONFIG["learning_rate"]
     entropy_coefficient = TRAIN_CONFIG["entropy_coefficient"]
     if curriculum_maxN is None:

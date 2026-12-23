@@ -79,8 +79,8 @@ TRAIN_CONFIG = {
 
             "target_roll":                              0.0,                        # rad
             "target_pitch":                             0.0,                        # rad
-            #"target_height":                            0.14984, "height_def": "kinematic", # m
-            "target_height":                            0.15689, "height_def": "privileged", # m
+            "target_height":                            0.14984, "height_def": "kinematic", # m
+            #"target_height":                            0.15689, "height_def": "privileged", # m
             "reward_roll_pitch_scale":                  2.0,
             "reward_roll_pitch_sigma":                  np.pi/45,                   # ~rad
             "reward_height_scale":                      1.0,
