@@ -12,6 +12,9 @@ import onnxruntime as ort
 import ast
 
 from ._GlobalFuncs import *
+def normalize_obs(raw_obs_, obs_mean_, obs_var_, clip_obs_):
+    norm_obs = (raw_obs_ - obs_mean_)/np.sqrt(obs_var_+1e-8)
+    return np.clip(norm_obs, -clip_obs_, clip_obs_).astype(np.float32)
 ##################################################################################################################################
 def main():
     leg_prefixes = ['FL', 'FR', 'BL', 'BR']
@@ -20,71 +23,75 @@ def main():
         joint_names.append('servo1_servo1_padding_'+leg_prefix)
         joint_names.append('servo2_servo2_padding_'+leg_prefix)
         joint_names.append('servo3_calfFeet_'      +leg_prefix)
-
-    #model_name = 'policy10_force_kinematicHeight'
-    #model_name = 'policy20_slopeFixed'
-    model_name = 'policy21_slopeVaried_observedRewards'
-    #model_name = 'policy22_slopeVaried_privilegedRewards'
-    reinforcement_path = get_package_share_directory('my_robot_commander_py')
-    reinforcement_path = reinforcement_path.split('/install')[0] + '_policy/'
-    norm_path = os.path.join(reinforcement_path, model_name+'_vecNorm.pkl')
-    onnx_path = os.path.join(reinforcement_path, model_name+'_model.onnx')
-#    model_name = 'cubic_doggo_slope_261023_stand1_4'
-#    norm_path = "/home/cubicdoggo/Documents/CubicDoggo_06Z/ppo_tensorboards/"+model_name+"_vec_norm.pkl"
-#    onnx_path = "/home/cubicdoggo/Documents/CubicDoggo_06Z/ppo_tensorboards/"+model_name+".onnx"
-    json_path = norm_path.replace('.pkl', '.json')
-
     pkg_share_path = get_package_share_directory('my_robot_description')
     xacro_path     = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.urdf.xacro')
-    #mjcf_path      = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.mujoco.ppo_stand.xml')
-    #mjcf_path      = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.mujoco.ppo_slope.xml')
     mjcf_path      = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var.xml')
     usdf_file      =                                      'cubic_doggo.mujoco.urdf'
 
-    ################
-    print("cubic_doggo_mujoco_ppo_stand_deploy(): loading model ONNX file:", onnx_path)
-    ort_session = ort.InferenceSession(onnx_path, providers=['CPUExecutionProvider'])
-    ort_input_name  = ort_session.get_inputs()[0].name
-    ort_output_name = ort_session.get_outputs()[0].name
-    ort_meta_map = ort_session.get_modelmeta().custom_metadata_map
-    env_config = {}
-    for key, val in ort_meta_map.items():
-        try:
-            env_config[key] = ast.literal_eval(val)
-        except (ValueError, SyntaxError):
-            env_config[key] = val
-        print('  '+key+':', env_config[key])
-    
-    height_def = env_config["height_def"] if "height_def" in env_config else "kinematic"
-    joint_number = env_config["joint_number"]
-    action_scale = env_config["action_scale"]
-    action_range = env_config["action_range"]
-    action_delta_range = env_config["action_delta_range"]
-    action_filter_alpha = env_config["action_filter_alpha"]
-    stepN_per_action = env_config["stepN_per_action"]
+    model_names = ['policy20_slopeFixed',
+                   'policy21_slopeVaried_160M']
+    reinforcement_path = get_package_share_directory('my_robot_commander_py')
+    reinforcement_path = reinforcement_path.split('/install')[0] + '_policy/'
+    #reinforcement_path = "/home/cubicdoggo/Documents/CubicDoggo_06Z/ppo_tensorboards/"
 
-    print("cubic_doggo_mujoco_ppo_stand_deploy(): loading model vecNorm file:", onnx_path)
-    obs_mean, obs_var, clip_obs = None, None, None
-    try:
-        norm_data_pkl = None
-        with open(norm_path, 'rb') as file_obj:
-            norm_data_pkl = pickle.load(file_obj) 
-        obs_mean = norm_data_pkl.obs_rms.mean
-        obs_var  = norm_data_pkl.obs_rms.var
-        clip_obs = getattr(norm_data_pkl, 'clip_obs', 10.0)
-        exportPKLvecNorm_JSON(norm_path, json_path)
-    except Exception as e:
-        print("cubic_doggo_mujoco_ppo_stand_deploy(): loading vecNorm.pkl failed:", e)
-        print("cubic_doggo_mujoco_ppo_stand_deploy(): switching to vecNorm.json instead")
-        norm_data_json = None
-        with open(json_path, 'r') as file_obj:
-            norm_data_json = json.load(file_obj)
-        obs_mean = np.asarray(norm_data_json['obs_mean'], dtype=np.float32)
-        obs_var  = np.asarray(norm_data_json['obs_var'], dtype=np.float32)
-        clip_obs = float(norm_data_json.get('clip_obs', 10.0))
-    def normalize_obs(raw_obs):
-        norm_obs = (raw_obs - obs_mean)/np.sqrt(obs_var+1e-8)
-        return np.clip(norm_obs, -clip_obs, clip_obs).astype(np.float32)
+    joint_number = None
+    model_policies = []
+    for model_name in model_names:
+        onnx_path = os.path.join(reinforcement_path, model_name+'_model.onnx')
+        norm_path = os.path.join(reinforcement_path, model_name+'_vecNorm.pkl')
+        if os.path.exists(norm_path) == False:
+            norm_path = os.path.join(reinforcement_path, model_name+'_vec_norm.pkl')
+        json_path = norm_path.replace('.pkl', '.json')
+
+        print("cubic_doggo_mujoco_ppo_stand_deploy(): loading model ONNX file:", onnx_path)
+        ort_session = ort.InferenceSession(onnx_path, providers=['CPUExecutionProvider'])
+        ort_input_name  = ort_session.get_inputs()[0].name
+        ort_output_name = ort_session.get_outputs()[0].name
+        ort_meta_map = ort_session.get_modelmeta().custom_metadata_map
+        env_config = {}
+        for key, val in ort_meta_map.items():
+            try:
+                env_config[key] = ast.literal_eval(val)
+            except (ValueError, SyntaxError):
+                env_config[key] = val
+            print('  '+key+':', env_config[key])
+        if joint_number == None:
+            joint_number = env_config["joint_number"]
+        elif joint_number != env_config["joint_number"]:
+            raise AssertionError('cubic_doggo_mujoco_ppo_stand_deploy(): joint_number inconsistency between models ') 
+
+        print("cubic_doggo_mujoco_ppo_stand_deploy(): loading model vecNorm file:", onnx_path)
+        obs_mean, obs_var, clip_obs = None, None, None
+        try:
+            norm_data_pkl = None
+            with open(norm_path, 'rb') as file_obj:
+                norm_data_pkl = pickle.load(file_obj) 
+            obs_mean = norm_data_pkl.obs_rms.mean
+            obs_var  = norm_data_pkl.obs_rms.var
+            clip_obs = getattr(norm_data_pkl, 'clip_obs', 10.0)
+            exportPKLvecNorm_JSON(norm_path, json_path)
+        except Exception as e:
+            print("cubic_doggo_mujoco_ppo_stand_deploy(): loading vecNorm.pkl failed:", e)
+            print("cubic_doggo_mujoco_ppo_stand_deploy(): switching to vecNorm.json instead")
+            norm_data_json = None
+            with open(json_path, 'r') as file_obj:
+                norm_data_json = json.load(file_obj)
+            obs_mean = np.asarray(norm_data_json['obs_mean'], dtype=np.float32)
+            obs_var  = np.asarray(norm_data_json['obs_var'], dtype=np.float32)
+            clip_obs = float(norm_data_json.get('clip_obs', 10.0))
+
+        model_policies.append({'name': model_name,
+                               'session': ort_session,
+                               'input':   ort_input_name,
+                               'output':  ort_output_name,
+                               'action_scale':        env_config["action_scale"],
+                               'action_range':        env_config["action_range"],
+                               'action_delta_range':  env_config["action_delta_range"],
+                               'action_filter_alpha': env_config["action_filter_alpha"],
+                               'stepN_per_action':    env_config["stepN_per_action"],
+                               'obs_mean': obs_mean,
+                               'obs_var':  obs_var,
+                               'clip_obs': clip_obs})
     ################
     xacro_raw = xacro.process_file(xacro_path)
     urdf_raw  = xacro_raw.toxml()
@@ -146,9 +153,13 @@ def main():
     mujoco_slope_id      = mujoco.mj_name2id(mujoco_model, mujoco.mjtObj.mjOBJ_GEOM, 'slope')
     mujoco_slope_ref_pos = mujoco_model.geom_pos[mujoco_slope_id, :].copy()
     slope_angle          = 0.0
-    slope_ctrl = SlopeController(robot_yaw_step_rad=robot_yaw_step_rad, slope_angle_step_rad=slope_angle_step_rad)
-    slope_ctrl.set_robot_yaw(robot_yaw)
-    slope_ctrl.set_slope_angle(slope_angle)
+
+    ################
+    setup_ctrl = SetupController(policy_number=len(model_policies),
+                                 robot_yaw_step_rad=robot_yaw_step_rad, slope_angle_step_rad=slope_angle_step_rad)
+    setup_ctrl.set_robot_yaw(robot_yaw)
+    setup_ctrl.set_slope_angle(slope_angle)
+
     ##############################################################################################################################
     text_update_time   = 0.1                            # s
     action_delay_time  = 1.0                            # s
@@ -156,7 +167,8 @@ def main():
     ##############################################################################################################################
 
     initial_ctrl = copy.deepcopy(mujoco_data.ctrl)
-    last_action  = np.zeros(joint_number, dtype=np.float32)
+    policy_index, model_name = None, None
+    last_action = np.zeros(joint_number, dtype=np.float32)
     last_mujoco_time = 0.0
     last_text_update = 0.0
     is_standing = False
@@ -166,19 +178,23 @@ def main():
         viewer.opt.geomgroup[0] = 0
         while viewer.is_running():
             step_start = time.time()
+            if policy_index != setup_ctrl.get_policy_index():
+                policy_index = setup_ctrl.get_policy_index()
+                last_action = np.zeros(joint_number, dtype=np.float32)
+            model_name = str(policy_index) + '_' + model_policies[policy_index]['name']
             ###########################################
             if (last_mujoco_time == 0.0) or (mujoco_data.time < last_mujoco_time):
-                slope_ctrl.set_robot_yaw(robot_yaw)
+                setup_ctrl.set_robot_yaw(robot_yaw)
                 mujoco_set_robot_yaw(mujoco_data, initial_quat, robot_yaw)
-                slope_ctrl.set_slope_angle(slope_angle)
+                setup_ctrl.set_slope_angle(slope_angle)
                 mujoco_set_slope_angle(mujoco_model, mujoco_slope_id, mujoco_slope_ref_pos, slope_angle)
                 mujoco.mj_forward(mujoco_model, mujoco_data)
-            elif abs(robot_yaw - slope_ctrl.get_robot_yaw()) > 0.1*robot_yaw_step_rad:
-                robot_yaw = slope_ctrl.get_robot_yaw()
+            elif abs(robot_yaw - setup_ctrl.get_robot_yaw()) > 0.1*robot_yaw_step_rad:
+                robot_yaw = setup_ctrl.get_robot_yaw()
                 mujoco_set_robot_yaw(mujoco_data, initial_quat, robot_yaw)
                 mujoco.mj_forward(mujoco_model, mujoco_data)
-            elif abs(slope_angle - slope_ctrl.get_slope_angle()) > 0.1*slope_angle_step_rad:
-                slope_angle = slope_ctrl.get_slope_angle()
+            elif abs(slope_angle - setup_ctrl.get_slope_angle()) > 0.1*slope_angle_step_rad:
+                slope_angle = setup_ctrl.get_slope_angle()
                 mujoco_set_slope_angle(mujoco_model, mujoco_slope_id, mujoco_slope_ref_pos, slope_angle)
                 mujoco.mj_forward(mujoco_model, mujoco_data)
             last_mujoco_time = copy.deepcopy(mujoco_data.time)
@@ -209,15 +225,18 @@ def main():
             privileged_height = rayCast_distance if rayCast_distance >= 0 else mujoco_base_curr[2]
             ###########################################
             raw_obs = None
-            if height_def == "kinematic":
-                raw_obs = np.concatenate([joint_pos, joint_vel, imu_gyro, 
-                                          [roll_rad, pitch_rad, kinematic_height]]).astype(np.float32)
-            elif height_def == "privileged":
-                raw_obs = np.concatenate([joint_pos, joint_vel, imu_gyro, [roll_rad, pitch_rad]]).astype(np.float32)
+            raw_obs = np.concatenate([joint_pos, joint_vel, imu_gyro, [roll_rad, pitch_rad]]).astype(np.float32)
             if mujoco_data.time > action_delay_time:
-                norm_obs = normalize_obs(raw_obs)
-                onnx_outputs = ort_session.run([ort_output_name], {ort_input_name: norm_obs.reshape(1, -1)})
-                
+                norm_obs = normalize_obs(raw_obs, model_policies[policy_index]['obs_mean'],
+                                                  model_policies[policy_index]['obs_var'],
+                                                  model_policies[policy_index]['clip_obs'])
+                onnx_outputs = model_policies[policy_index]['session'].run(
+                    [model_policies[policy_index]['output']], 
+                    {model_policies[policy_index]['input']: norm_obs.reshape(1, -1)})
+                action_scale        = model_policies[policy_index]['action_scale']
+                action_range        = model_policies[policy_index]['action_range']
+                action_delta_range  = model_policies[policy_index]['action_delta_range']
+                action_filter_alpha = model_policies[policy_index]['action_filter_alpha']
                 action = np.clip(onnx_outputs[0][0], *action_range)
                 action_delta = np.clip(action - last_action, *action_delta_range)
                 action = last_action + action_delta
@@ -226,6 +245,7 @@ def main():
                 mujoco_data.ctrl[:] = target_ctrl
                 last_action = action.copy()
             ###########################################
+            stepN_per_action = model_policies[policy_index]['stepN_per_action']
             for _ in range(stepN_per_action):
                 mujoco.mj_step(mujoco_model, mujoco_data)
           
@@ -247,8 +267,10 @@ def main():
             if time_until_next_step > 0:
                 time.sleep(time_until_next_step)
 ##################################################################################################################################
-class SlopeController:
-    def __init__(self, robot_yaw_step_rad=math.radians(5.0), slope_angle_step_rad=math.radians(1.0)):
+class SetupController:
+    def __init__(self, policy_number=1, robot_yaw_step_rad=math.radians(5.0), slope_angle_step_rad=math.radians(1.0)):
+        self.policy_index  = 0
+        self.policy_number = policy_number
         self.robot_yaw = 0.0
         self.robot_yaw_step = robot_yaw_step_rad
         self.slope_angle = 0.0
@@ -278,15 +300,21 @@ class SlopeController:
                             self.slope_angle -= self.slope_angle_step
                         elif pygame_event.key == pygame.K_DOWN:
                             self.slope_angle += self.slope_angle_step
+                        elif pygame_event.key == pygame.K_t:
+                            self.policy_index = (self.policy_index + 1) % self.policy_number
             pygame_display1 = pygame_font.render("left/right: change robot direction", True, (255, 255, 255))
             pygame_display2 = pygame_font.render("up/down: change slope",              True, (255, 255, 255))
+            pygame_display3 = pygame_font.render("t: switch policy",                   True, (255, 255, 255))
             pygame_screen.fill((0, 0, 0))
             pygame_screen.blit(pygame_display1, (5, 5))
             pygame_screen.blit(pygame_display2, (5, 25))
+            pygame_screen.blit(pygame_display3, (5, 45))
             pygame.display.flip()
-
             pygame_clock.tick(60)
         pygame.quit()
+    def get_policy_index(self):
+        with self._lock:
+            return self.policy_index
     def get_robot_yaw(self):
         with self._lock:
             return self.robot_yaw

@@ -34,15 +34,15 @@ TRAIN_CONFIG = {
             "toggle_slope_var":  True,
             "mjcf_path":  os.path.join(PKG_SHARE_PATH, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var.xml'),
             "policy_model_name": "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_slope_var0_",
-            #"policy_model_name": "cubic_doggo_261207_slope_var0_",
+            #"policy_model_name": "cubic_doggo_261226_slope_var2_",
 
             "rand_seed":                                1,
             "ppo_stepN":                                1_000_000,                  # minimum is n_envs*n_steps, 16*2048 = 32768
             "ppo_checkpointN":                          150,
             "curriculum_maxN":                          1_000_000 * 100,            # when curriculum arrives at final value
             "learning_rate":                            1.0E-5,
-            "entropy_coefficient":                      0.0,                        # determine exploration rate
-            
+            "entropy_coefficient":                      0.01,                       # determine exploration rate
+
             "joint_number":                             12,
             "gyro_number":                              3,
             
@@ -57,6 +57,8 @@ TRAIN_CONFIG = {
             "action_delta_range":                       [-0.05, 0.05],
             "action_filter_alpha":                      0.2,
 
+            "toggle_hyperparameter_schedule":           True,                       # NOTE: use lr_schedule for learning_rate
+                "entropy_coefficient_scale":            0.0,
             "toggle_obs_noise_schedule":                True,
                 "dom_rand_joint_pos_scale":             np.pi/180,
                 "dom_rand_joint_vec_scale":             np.pi/30,
@@ -249,7 +251,7 @@ class CubicDoggoEnv(gym.Env):
         imu_quat  = self.mujoco_data.sensor('quat').data.copy()
         imu_roll_rad, imu_pitch_rad, _ = quat2euler(*imu_quat)
         ############################################################################## observable domain randomization
-        if self.obs_noise_schedule > 0:
+        if TRAIN_CONFIG["toggle_obs_noise_schedule"] == True:
             dom_rand_joint_pos_scale      = TRAIN_CONFIG["dom_rand_joint_pos_scale"]
             dom_rand_joint_vec_scale      = TRAIN_CONFIG["dom_rand_joint_vec_scale"]
             dom_rand_imu_gyro_scale       = TRAIN_CONFIG["dom_rand_imu_gyro_scale"]
@@ -308,7 +310,7 @@ class CubicDoggoEnv(gym.Env):
         self.push_force_vec[:]                                  = 0.0
         self.mujoco_data.xfrc_applied[self.mujoco_root_body_id] = 0.0
         ############################################################################## initial state domain randomization
-        if self.init_var_schedule > 0:
+        if TRAIN_CONFIG["toggle_init_var_schedule"] == True: 
             init_joint_pos_var_range = np.array(TRAIN_CONFIG["init_joint_pos_var_range"])
             init_rot_var_range       = np.array(TRAIN_CONFIG["init_rot_var_range"])
             toggle_slope_var         = np.array(TRAIN_CONFIG["toggle_slope_var"])
@@ -354,7 +356,7 @@ class CubicDoggoEnv(gym.Env):
         target_ctrl = self.initial_ctrl + filtered_action*self.action_scale
         self.mujoco_data.ctrl[:] = target_ctrl
 
-        if self.push_force_schedule > 0:
+        if TRAIN_CONFIG["toggle_push_force_schedule"] == True:
             if (current_time - self.last_push_time) >= self.push_interval:
                 force_angle     = self.np_random.uniform(0, 2*np.pi)
                 force_magnitude = self.np_random.uniform(0.0, self.push_force_max)*self.push_force_schedule
@@ -369,7 +371,7 @@ class CubicDoggoEnv(gym.Env):
         for _ in range(self.stepN_per_action):
             mujoco.mj_step(self.mujoco_model, self.mujoco_data)
         ### observed parameters
-        obs_dict = {}
+        state_dict = {}
         observations = self._get_obs()
         post_gyro_index = 2*self.joint_number + self.gyro_number
         obs_joint_pos        = observations[0:self.joint_number]
@@ -378,14 +380,14 @@ class CubicDoggoEnv(gym.Env):
         obs_roll, obs_pitch = observations[post_gyro_index:(post_gyro_index+2)] 
         obs_height = self.kinematic_height
         for obs_idx in range(len(obs_joint_pos)):
-            obs_dict["y_obs_joint_pos"+str(obs_idx)] = obs_joint_pos[obs_idx]
+            state_dict["y_obs_joint_pos"+str(obs_idx)] = obs_joint_pos[obs_idx]
         for obs_idx in range(len(obs_joint_vel)):
-            obs_dict["y_obs_joint_vel"+str(obs_idx)] = obs_joint_vel[obs_idx]
+            state_dict["y_obs_joint_vel"+str(obs_idx)] = obs_joint_vel[obs_idx]
         for obs_idx in range(len(obs_gyro)):
-            obs_dict["obs_gyro"+str(obs_idx)] = obs_gyro[obs_idx]
-        obs_dict["obs_roll"]   = obs_roll
-        obs_dict["obs_pitch"]  = obs_pitch
-        obs_dict["obs_height"] = obs_height
+            state_dict["obs_gyro"+str(obs_idx)] = obs_gyro[obs_idx]
+        state_dict["obs_roll"]   = obs_roll
+        state_dict["obs_pitch"]  = obs_pitch
+        state_dict["obs_height"] = obs_height
         
         ### privileged parameters
         sim_joint_pos = self.mujoco_data.qpos[-self.joint_number:]
@@ -397,22 +399,22 @@ class CubicDoggoEnv(gym.Env):
         sim_joint_torque = self.mujoco_data.actuator_force[:]                       # Nm
         sim_leg_torque   = np.sum(np.abs(sim_joint_torque.reshape(4, 3)), axis=1)
         for obs_idx in range(len(sim_joint_pos)):
-            obs_dict["y_sim_joint_pos"+str(obs_idx)] = sim_joint_pos[obs_idx]
+            state_dict["y_sim_joint_pos"+str(obs_idx)] = sim_joint_pos[obs_idx]
         for obs_idx in range(len(sim_joint_vel)):
-            obs_dict["y_sim_joint_vel"+str(obs_idx)] = sim_joint_vel[obs_idx]
+            state_dict["y_sim_joint_vel"+str(obs_idx)] = sim_joint_vel[obs_idx]
         for obs_idx in range(len(sim_gyro)):
-            obs_dict["sim_gyro"+str(obs_idx)] = sim_gyro[obs_idx]
-        obs_dict["sim_roll"]   = sim_roll
-        obs_dict["sim_pitch"]  = sim_pitch
-        obs_dict["sim_height"] = sim_height
+            state_dict["sim_gyro"+str(obs_idx)] = sim_gyro[obs_idx]
+        state_dict["sim_roll"]   = sim_roll
+        state_dict["sim_pitch"]  = sim_pitch
+        state_dict["sim_height"] = sim_height
         for obs_idx in range(len(sim_lin_vel)):
-            obs_dict["x_sim_lin_vel"+str(obs_idx)] = sim_lin_vel[obs_idx]
+            state_dict["x_sim_lin_vel"+str(obs_idx)] = sim_lin_vel[obs_idx]
         for obs_idx in range(len(sim_joint_torque)):
-            obs_dict["x_sim_joint_torque"+str(obs_idx)] = sim_joint_torque[obs_idx]
+            state_dict["x_sim_joint_torque"+str(obs_idx)] = sim_joint_torque[obs_idx]
         for obs_idx in range(len(sim_leg_torque)):
-            obs_dict["x_sim_leg_torque"+str(obs_idx)] = sim_leg_torque[obs_idx]
+            state_dict["x_sim_leg_torque"+str(obs_idx)] = sim_leg_torque[obs_idx]
         for obs_idx in range(len(self.push_force_vec)):
-            obs_dict["x_sim_push_force"+str(obs_idx)] = self.push_force_vec[obs_idx]
+            state_dict["x_sim_push_force"+str(obs_idx)] = self.push_force_vec[obs_idx]
         ############################################################################## reward/penalty parameters
         target_roll, target_pitch = TRAIN_CONFIG["target_roll"], TRAIN_CONFIG["target_pitch"]
         target_height             = TRAIN_CONFIG["target_height"]
@@ -489,18 +491,18 @@ class CubicDoggoEnv(gym.Env):
         #print("cubic_doggo_mujoco_ppo_slope_train(): residual_slip:", residual_slip)
 
 
-        obs_dict["z_residual_roll"]        = residual_roll
-        obs_dict["z_residual_pitch"]       = residual_pitch
-        obs_dict["z_residual_orientation"] = residual_orientation
-        obs_dict["z_residual_height"]      = residual_height
+        state_dict["z_residual_roll"]        = residual_roll
+        state_dict["z_residual_pitch"]       = residual_pitch
+        state_dict["z_residual_orientation"] = residual_orientation
+        state_dict["z_residual_height"]      = residual_height
         for obs_idx in range(len(residual_pos)):
-            obs_dict["z_residual_pos"+str(obs_idx)] = residual_pos[obs_idx]
+            state_dict["z_residual_pos"+str(obs_idx)] = residual_pos[obs_idx]
         for obs_idx in range(len(residual_vel)):
-            obs_dict["z_residual_vel"+str(obs_idx)] = residual_vel[obs_idx]
+            state_dict["z_residual_vel"+str(obs_idx)] = residual_vel[obs_idx]
         for obs_idx in range(len(residual_action)):
-            obs_dict["z_residual_action"+str(obs_idx)] = residual_action[obs_idx]
-        obs_dict["z_residual_slip"]        = residual_slip
-        infos_dict["obs_dict"] = obs_dict
+            state_dict["z_residual_action"+str(obs_idx)] = residual_action[obs_idx]
+        state_dict["z_residual_slip"]        = residual_slip
+        infos_dict["state_dict"] = state_dict
         ### 
         reward_dict = {}
         reward_roll_pitch     = reward_roll_pitch_scale*np.exp(-residual_orientation/(2*np.square(reward_roll_pitch_sigma)))
@@ -585,10 +587,18 @@ class CurriculumSchedulingCallback(BaseCallback):
     def __init__(self, total_timesteps, verbose=0):
         super().__init__(verbose)
         self.total_timesteps = total_timesteps
+        self.hyperparameter_scale = 1.0
+    def _on_rollout_start(self) -> None:
+        progress_ratio = min(1.0, self.num_timesteps / self.total_timesteps)
+        if TRAIN_CONFIG["toggle_hyperparameter_schedule"]:
+            self.hyperparameter_scale = np.clip(progress_ratio, 0.0, 1.0)
+            if self.hyperparameter_scale < 0.5:
+                self.model.ent_coef = copy.copy(TRAIN_CONFIG["entropy_coefficient"])
+            else:
+                self.model.ent_coef = TRAIN_CONFIG["entropy_coefficient_scale"]*TRAIN_CONFIG["entropy_coefficient"]     
     def _on_step(self) -> bool:
+        obs_noise_scale, init_var_scale, rew_pen_scale, pos_init_scale, push_force_scale = 0.0, 0.0, 1.0, 1.0, 0.0
         progress_ratio = min(1.0, self.num_timesteps/self.total_timesteps)
-        ############################################################################## curriculum scheduling
-        obs_noise_scale, init_var_scale,  rew_pen_scale, pos_init_scale, push_force_scale = 0.0, 0.0, 0.0, 0.0, 0.0
         if TRAIN_CONFIG["toggle_obs_noise_schedule"] == True:
             obs_noise_scale = max(0.0, 2*progress_ratio - 1.0)
             self.training_env.env_method("set_obs_noise_schedule", obs_noise_scale)
@@ -611,6 +621,8 @@ class CurriculumSchedulingCallback(BaseCallback):
             push_force_scale = max(0.0, min(1.0, (progress_ratio - 0.2)/0.5))
             self.training_env.env_method("set_push_force_schedule", push_force_scale)
         ##############################################################################
+        self.logger.record("z_schedulers/hyperparameter_scale",   self.hyperparameter_scale)
+        self.logger.record("z_schedulers/entropy_coefficient",    self.model.ent_coef)
         self.logger.record("z_schedulers/obs_noise",              obs_noise_scale)
         self.logger.record("z_schedulers/init_var",               init_var_scale)
         self.logger.record("z_schedulers/rew_pen",                rew_pen_scale)
@@ -629,9 +641,9 @@ class CurriculumSchedulingCallback(BaseCallback):
         self.logger.record("z_reward_ratios/termination_total",       reset_counters[-1])
         ###
         infos = self.locals.get("infos")
-        if infos and "obs_dict" in infos[0]:
-            for reward_key, reward_val in infos[0]["obs_dict"].items():
-                self.logger.record("z_observables/"+reward_key, reward_val)
+        if infos and "state_dict" in infos[0]:
+            for reward_key, reward_val in infos[0]["state_dict"].items():
+                self.logger.record("z_state_parameters/"+reward_key, reward_val)
         if infos and "reward_dict" in infos[0]:
             for reward_key, reward_val in infos[0]["reward_dict"].items():
                 self.logger.record("z_rewards/"+reward_key, reward_val) 

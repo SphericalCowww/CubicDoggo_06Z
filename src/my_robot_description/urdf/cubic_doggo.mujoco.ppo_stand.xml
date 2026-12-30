@@ -35,7 +35,8 @@
     <worldbody>
         <light pos="0 -0.2 0.8" dir="0.5 0 -1" attenuation="0.2 0.2 0.2" castshadow="true"
                diffuse="0.45 0.50 0.40" ambient="0.20 0.25 0.18" specular="0.03 0.03 0.03"/>
-        <geom name="floor" type="plane" size="6 6 0.1" material="grass_mat" friction="2.0 0.005 0.0001" 
+        <geom name="floor" type="plane" size="6 6 0.1" material="grass_mat" 
+              friction="2.0 0.005 0.0001" solref="0.05 1" solimp="0.9 0.95 0.001"  
               contype="1" conaffinity="1" group="2"/>
         <geom name="forest_wall_right" type="plane" size="6.0 0.75 0.3" pos="6 0 0.75" euler="1.5708 -1.5708 0" material="forest_mat"
               group="2"/>

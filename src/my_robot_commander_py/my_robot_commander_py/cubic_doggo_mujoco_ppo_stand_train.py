@@ -26,12 +26,12 @@ TRAIN_CONFIG = {
 
             "render_mode":          None,
             #"render_mode":          "human",                                        # for visualization
-            "policy_model_name":    "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_stand1_",
+            "policy_model_name":    "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_stand0_",
             #"policy_model_name":    "cubic_doggo_261022_stand1_",
 
             "rand_seed":                                1,
             "ppo_stepN":                                1_000_000,                  # minimum is n_envs*n_steps, 16*2048 = 32768
-            "ppo_checkpointN":                          100,
+            "ppo_checkpointN":                          50,
             "curriculum_maxN":                          1_000_000 * 40,             # when curriculum arrives at final value
             "learning_rate":                            1.0E-5,
             "entropy_coefficient":                      0.01,                       # determine exploration rate
@@ -71,8 +71,8 @@ TRAIN_CONFIG = {
 
             "target_roll":                              0.0,                        # rad
             "target_pitch":                             0.0,                        # rad
-            #"target_height":                            0.14984, "reward_par_type": "observed", # m
-            "target_height":                            0.15689, "reward_par_type": "privileged", # m
+            "target_height":                            0.14984, "reward_par_type": "observed", # m
+            #"target_height":                            0.15689, "reward_par_type": "privileged", # m
             "reward_roll_pitch_scale":                  1.0,
             "reward_roll_pitch_sigma":                  np.pi/45,                   # ~rad
             "reward_height_scale":                      1.0,
@@ -446,7 +446,7 @@ class CubicDoggoEnv(gym.Env):
         residual_action      = np.zeros(self.action_space.shape, dtype=np.float32)
         residual_slip        = 0.0
         if self.first_step_after_reset == False:
-            joint_acc = (reward_joint_vel - self.last_joint_vel)/(self.mujoco_model.opt.timestep*self.stepN_per_action)
+            joint_acc = (state_joint_vel - self.last_joint_vel)/(self.mujoco_model.opt.timestep*self.stepN_per_action)
             residual_vel = np.square(joint_acc)
             residual_action = np.square(action - self.last_action)
         self.first_step_after_reset = False
@@ -562,7 +562,7 @@ class CurriculumSchedulingCallback(BaseCallback):
         ############################################################################## curriculum scheduling
         obs_noise_scale, init_var_scale,  rew_pen_scale, pos_init_scale, push_force_scale = 0.0, 0.0, 0.0, 0.0, 0.0
         if TRAIN_CONFIG["toggle_obs_noise_schedule"] == True:
-            obs_noise_scale = min(1.0, 2*progress_ratio)
+            obs_noise_scale = max(0.0, 2*progress_ratio - 1.0)
             self.training_env.env_method("set_obs_noise_schedule", obs_noise_scale)
         if TRAIN_CONFIG["toggle_init_var_schedule"] == True:
             init_var_scale = min(1.0, 2*progress_ratio)
@@ -580,7 +580,7 @@ class CurriculumSchedulingCallback(BaseCallback):
             pos_init_scale = zero_one_scale*(np.exp(-joint_pos_init_decay_rate*progress_ratio) - zero_one_offset)
             self.training_env.env_method("set_penalty_joint_pos_init_schedule", pos_init_scale)
         if TRAIN_CONFIG["toggle_push_force_schedule"] == True:
-            push_force_scale = max(0.0, min(1.0, (progress_ratio - 0.2)/0.5))
+            push_force_scale = min(1.0, 2*progress_ratio)
             self.training_env.env_method("set_push_force_schedule", push_force_scale)
         ##############################################################################
         self.logger.record("z_schedulers/obs_noise",              obs_noise_scale)
@@ -603,7 +603,7 @@ class CurriculumSchedulingCallback(BaseCallback):
         infos = self.locals.get("infos")
         if infos and "state_dict" in infos[0]:
             for reward_key, reward_val in infos[0]["state_dict"].items():
-                self.logger.record("z_observables/"+reward_key, reward_val)
+                self.logger.record("z_state_parameters/"+reward_key, reward_val)
         if infos and "reward_dict" in infos[0]:
             for reward_key, reward_val in infos[0]["reward_dict"].items():
                 self.logger.record("z_rewards/"+reward_key, reward_val) 
