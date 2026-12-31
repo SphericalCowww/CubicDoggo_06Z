@@ -11,10 +11,15 @@ import pinocchio
 import onnxruntime as ort
 import ast
 
+##################################################################################################################################
 from ._GlobalFuncs import *
 def normalize_obs(raw_obs_, obs_mean_, obs_var_, clip_obs_):
     norm_obs = (raw_obs_ - obs_mean_)/np.sqrt(obs_var_+1e-8)
     return np.clip(norm_obs, -clip_obs_, clip_obs_).astype(np.float32)
+DOMAIN_RANDOMIZATION = {"joint_pos":      np.pi/180,
+                        "joint_vel":      np.pi/30,
+                        "imu_gyro":       np.pi/90,
+                        "imu_roll_pitch": np.pi/180}
 ##################################################################################################################################
 def main():
     leg_prefixes = ['FL', 'FR', 'BL', 'BR']
@@ -27,20 +32,32 @@ def main():
     xacro_path     = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.urdf.xacro')
     mjcf_path      = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var.xml')
     usdf_file      =                                      'cubic_doggo.mujoco.urdf'
+    np_random = np.random.default_rng()
 
-    model_names = ['policy20_slopeFixed',
-                   'policy21_slopeVaried_160M']
-    reinforcement_path = get_package_share_directory('my_robot_commander_py')
-    reinforcement_path = reinforcement_path.split('/install')[0] + '_policy/'
-    #reinforcement_path = "/home/cubicdoggo/Documents/CubicDoggo_06Z/ppo_tensorboards/"
+#    model_names = ['policy11_force_privilegedReward',
+#                   'policy20_slopeFixed',
+#                   'policy21_slopeVaried_100M',
+#                   'policy21_slopeVaried_160M']
+#    reinforcement_path = get_package_share_directory('my_robot_commander_py')
+#    reinforcement_path = reinforcement_path.split('/install')[0] + '_policy/'
+    model_names = ['cubic_doggo_261227_slope_var3_100: initial model',
+                   'cubic_doggo_261226_slope_var2_100: /w damping on slope',
+                   'cubic_doggo_261225_slope_var1_150: /w slope range schedule before joint domain randomization',
+                   'cubic_doggo_261224_slope_var0_160: /w increased entropy coeficient on slope range']
+    reinforcement_path = "/home/cubicdoggo/Documents/CubicDoggo_06Z/ppo_tensorboards/"
 
     joint_number = None
     model_policies = []
     for model_name in model_names:
-        onnx_path = os.path.join(reinforcement_path, model_name+'_model.onnx')
-        norm_path = os.path.join(reinforcement_path, model_name+'_vecNorm.pkl')
+        model_name0 = model_name.split(":")[0]
+        model_name1 = copy.deepcopy(model_name)
+        if ":" in model_name: model_name1 = model_name.split(":")[1]
+        onnx_path = os.path.join(reinforcement_path, model_name0+'_model.onnx')
+        if os.path.exists(onnx_path) == False:
+            onnx_path = os.path.join(reinforcement_path, model_name0+'.onnx')
+        norm_path = os.path.join(reinforcement_path, model_name0+'_vecNorm.pkl')
         if os.path.exists(norm_path) == False:
-            norm_path = os.path.join(reinforcement_path, model_name+'_vec_norm.pkl')
+            norm_path = os.path.join(reinforcement_path, model_name0+'_vec_norm.pkl')
         json_path = norm_path.replace('.pkl', '.json')
 
         print("cubic_doggo_mujoco_ppo_stand_deploy(): loading model ONNX file:", onnx_path)
@@ -80,7 +97,7 @@ def main():
             obs_var  = np.asarray(norm_data_json['obs_var'], dtype=np.float32)
             clip_obs = float(norm_data_json.get('clip_obs', 10.0))
 
-        model_policies.append({'name': model_name,
+        model_policies.append({'name': model_name1,
                                'session': ort_session,
                                'input':   ort_input_name,
                                'output':  ort_output_name,
@@ -168,6 +185,7 @@ def main():
 
     initial_ctrl = copy.deepcopy(mujoco_data.ctrl)
     policy_index, model_name = None, None
+    dom_rand_scale = 0.0
     last_action = np.zeros(joint_number, dtype=np.float32)
     last_mujoco_time = 0.0
     last_text_update = 0.0
@@ -181,7 +199,8 @@ def main():
             if policy_index != setup_ctrl.get_policy_index():
                 policy_index = setup_ctrl.get_policy_index()
                 last_action = np.zeros(joint_number, dtype=np.float32)
-            model_name = str(policy_index) + '_' + model_policies[policy_index]['name']
+            model_name = model_policies[policy_index]['name']
+            dom_rand_scale = setup_ctrl.get_dom_rand_scale()
             ###########################################
             if (last_mujoco_time == 0.0) or (mujoco_data.time < last_mujoco_time):
                 setup_ctrl.set_robot_yaw(robot_yaw)
@@ -199,13 +218,11 @@ def main():
                 mujoco.mj_forward(mujoco_model, mujoco_data)
             last_mujoco_time = copy.deepcopy(mujoco_data.time)
             ###########################################
-
-            joint_pos = mujoco_data.qpos[-joint_number:]
-            joint_vel = mujoco_data.qvel[-joint_number:]
-            imu_gyro  = mujoco_data.sensor('gyro').data
-            quat_data = mujoco_data.sensor('quat').data
-            roll_rad, pitch_rad, yaw_rad = quat2euler(*quat_data)
-            roll_deg, pitch_deg, yaw_deg = math.degrees(roll_rad),  math.degrees(pitch_rad),  math.degrees(yaw_rad)
+            joint_pos = mujoco_data.qpos[-joint_number:].copy()
+            joint_vel = mujoco_data.qvel[-joint_number:].copy()
+            imu_gyro  = mujoco_data.sensor('gyro').data.copy()
+            imu_roll_rad, imu_pitch_rad, imu_yaw_rad = quat2euler(*mujoco_data.sensor('quat').data)
+            roll_deg, pitch_deg, yaw_deg = math.degrees(imu_roll_rad), math.degrees(imu_pitch_rad), math.degrees(imu_yaw_rad)
 
             feet_pos = []
             for m_q, m_v, p_q, p_v in pinocchio_joint_mappings:
@@ -225,7 +242,13 @@ def main():
             privileged_height = rayCast_distance if rayCast_distance >= 0 else mujoco_base_curr[2]
             ###########################################
             raw_obs = None
-            raw_obs = np.concatenate([joint_pos, joint_vel, imu_gyro, [roll_rad, pitch_rad]]).astype(np.float32)
+            joint_pos_ = joint_pos + np_random.normal(0.0, DOMAIN_RANDOMIZATION["joint_pos"]*dom_rand_scale,size=len(joint_pos))
+            joint_vel_ = joint_vel + np_random.normal(0.0, DOMAIN_RANDOMIZATION["joint_vel"]*dom_rand_scale,size=len(joint_vel))
+            imu_gyro_  = imu_gyro  + np_random.normal(0.0, DOMAIN_RANDOMIZATION["imu_gyro"]*dom_rand_scale, size=len(imu_gyro))
+            imu_roll_rad_  = imu_roll_rad  + np_random.normal(0.0, DOMAIN_RANDOMIZATION["imu_roll_pitch"]*dom_rand_scale)
+            imu_pitch_rad_ = imu_pitch_rad + np_random.normal(0.0, DOMAIN_RANDOMIZATION["imu_roll_pitch"]*dom_rand_scale)
+            imu_yaw_rad_   = imu_yaw_rad   + np_random.normal(0.0, DOMAIN_RANDOMIZATION["imu_roll_pitch"]*dom_rand_scale)
+            raw_obs = np.concatenate([joint_pos_, joint_vel_, imu_gyro_, [imu_roll_rad_, imu_pitch_rad_]]).astype(np.float32)
             if mujoco_data.time > action_delay_time:
                 norm_obs = normalize_obs(raw_obs, model_policies[policy_index]['obs_mean'],
                                                   model_policies[policy_index]['obs_var'],
@@ -253,8 +276,8 @@ def main():
                 slope_angle_deg = math.degrees(slope_angle)
                 telemetry_str  = f"Roll:{roll_deg:5.1f}deg | Pitch:{pitch_deg:5.1f}deg | Yaw:{yaw_deg:5.1f}deg\n"
                 telemetry_str += f"Privileged Height:{privileged_height:9.5f}m | Kinematic Height:{kinematic_height:9.5f}m\n"
-                telemetry_str += f"Slope Angle:{slope_angle_deg:5.1f}deg\n"
-                telemetry_str += f"Model: {model_name}\n"
+                telemetry_str += f"Slope Angle:{slope_angle_deg:5.1f}deg | Dom Rand Scale:{dom_rand_scale:5.1f}\n"
+                telemetry_str += f"Model {policy_index}: {model_name}"
                 viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100, mujoco.mjtGridPos.mjGRID_TOPRIGHT, 
                                   "TELEMETRY", telemetry_str))
                 last_text_update = copy.deepcopy(mujoco_data.time)
@@ -271,10 +294,12 @@ class SetupController:
     def __init__(self, policy_number=1, robot_yaw_step_rad=math.radians(5.0), slope_angle_step_rad=math.radians(1.0)):
         self.policy_index  = 0
         self.policy_number = policy_number
-        self.robot_yaw = 0.0
-        self.robot_yaw_step = robot_yaw_step_rad
-        self.slope_angle = 0.0
+        self.robot_yaw        = 0.0
+        self.robot_yaw_step   = robot_yaw_step_rad
+        self.slope_angle      = 0.0
         self.slope_angle_step = slope_angle_step_rad
+        self.dom_rand_scale = 0.0
+        self.dom_rand_step  = 0.1
         self._running = True
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -283,7 +308,7 @@ class SetupController:
         os.environ['SDL_VIDEO_WINDOW_POS'] = '1800, 600'
         pygame.init()
         pygame.display.set_caption("Keyboard Control")
-        pygame_screen = pygame.display.set_mode((280, 140))
+        pygame_screen = pygame.display.set_mode((350, 140))
         pygame_font   = pygame.font.Font(None, 24)
         pygame_clock  = pygame.time.Clock()
         while self._running:
@@ -302,19 +327,22 @@ class SetupController:
                             self.slope_angle += self.slope_angle_step
                         elif pygame_event.key == pygame.K_t:
                             self.policy_index = (self.policy_index + 1) % self.policy_number
-            pygame_display1 = pygame_font.render("left/right: change robot direction", True, (255, 255, 255))
-            pygame_display2 = pygame_font.render("up/down: change slope",              True, (255, 255, 255))
-            pygame_display3 = pygame_font.render("t: switch policy",                   True, (255, 255, 255))
+                        elif pygame_event.key == pygame.K_r:
+                            self.dom_rand_scale = min(self.dom_rand_scale + self.dom_rand_step, 5.0)
+                        elif pygame_event.key == pygame.K_f:
+                            self.dom_rand_scale = max(0.0, self.dom_rand_scale - self.dom_rand_step)
+            pygame_display1 = pygame_font.render("left/right: change robot direction",     True, (255, 255, 255))
+            pygame_display2 = pygame_font.render("up/down: change slope",                  True, (255, 255, 255))
+            pygame_display3 = pygame_font.render("t: switch policy",                       True, (255, 255, 255))
+            pygame_display4 = pygame_font.render("r/f: change domain randomization scale", True, (255, 255, 255))
             pygame_screen.fill((0, 0, 0))
             pygame_screen.blit(pygame_display1, (5, 5))
             pygame_screen.blit(pygame_display2, (5, 25))
             pygame_screen.blit(pygame_display3, (5, 45))
+            pygame_screen.blit(pygame_display4, (5, 65))
             pygame.display.flip()
             pygame_clock.tick(60)
         pygame.quit()
-    def get_policy_index(self):
-        with self._lock:
-            return self.policy_index
     def get_robot_yaw(self):
         with self._lock:
             return self.robot_yaw
@@ -327,6 +355,12 @@ class SetupController:
     def set_slope_angle(self, slope_angle):
         with self._lock:
             self.slope_angle = slope_angle
+    def get_policy_index(self):
+        with self._lock:
+            return self.policy_index
+    def get_dom_rand_scale(self):
+        with self._lock:
+            return self.dom_rand_scale
     def stop(self):
         self._running = False
         self._thread.join()

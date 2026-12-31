@@ -11,7 +11,12 @@ import pinocchio
 import onnxruntime as ort
 import ast
 
+##################################################################################################################################
 from ._GlobalFuncs import *
+DOMAIN_RANDOMIZATION = {"joint_pos":      np.pi/180,
+                        "joint_vel":      np.pi/30,
+                        "imu_gyro":       np.pi/90,
+                        "imu_roll_pitch": np.pi/180}
 ##################################################################################################################################
 def main():
     leg_prefixes = ['FL', 'FR', 'BL', 'BR']
@@ -20,10 +25,11 @@ def main():
         joint_names.append('servo1_servo1_padding_'+leg_prefix)
         joint_names.append('servo2_servo2_padding_'+leg_prefix)
         joint_names.append('servo3_calfFeet_'      +leg_prefix)
+    np_random = np.random.default_rng()
 
     #model_name = 'policy0_stand'
-    #model_name = 'policy10_force_kinematicHeight'
-    model_name = 'policy11_force_privilegedHeight'
+    #model_name = 'policy10_force_observedReward'
+    model_name = 'policy11_force_privilegedReward'
     reinforcement_path = get_package_share_directory('my_robot_commander_py')
     reinforcement_path = reinforcement_path.split('/install')[0] + '_policy/'
     norm_path = os.path.join(reinforcement_path, model_name+'_vecNorm.pkl')
@@ -51,10 +57,10 @@ def main():
         except (ValueError, SyntaxError):
             env_config[key] = val
         print('  '+key+':', env_config[key])
-    height_def = env_config["height_def"] if "height_def" in env_config else "kinematic"
-    joint_number = env_config["joint_number"]
-    action_scale = env_config["action_scale"]
-    action_range = env_config["action_range"]
+    reward_par_type = env_config["reward_par_type"]
+    joint_number    = env_config["joint_number"]
+    action_scale    = env_config["action_scale"]
+    action_range    = env_config["action_range"]
     action_delta_range = env_config["action_delta_range"]
     action_filter_alpha = env_config["action_filter_alpha"]
     stepN_per_action = env_config["stepN_per_action"]
@@ -145,6 +151,7 @@ def main():
     ##############################################################################################################################
 
     initial_ctrl = copy.deepcopy(mujoco_data.ctrl)
+    dom_rand_scale = 0.0
     last_action  = np.zeros(joint_number, dtype=np.float32)
     last_text_update = 0.0
     is_standing = False
@@ -154,18 +161,22 @@ def main():
         viewer.opt.geomgroup[0] = 0
         while viewer.is_running():
             step_start = time.time()
+            dom_rand_scale = force_ctrl.get_dom_rand_scale()
 
-            joint_pos = mujoco_data.qpos[-joint_number:]
-            joint_vel = mujoco_data.qvel[-joint_number:]
-            imu_gyro  = mujoco_data.sensor('gyro').data
-            quat_data = mujoco_data.sensor('quat').data
-            roll_rad, pitch_rad, yaw_rad = quat2euler(*quat_data)
-            roll_deg, pitch_deg, yaw_deg = math.degrees(roll_rad),  math.degrees(pitch_rad),  math.degrees(yaw_rad)
+            joint_pos = mujoco_data.qpos[-joint_number:].copy()
+            joint_vel = mujoco_data.qvel[-joint_number:].copy()
+            imu_gyro  = mujoco_data.sensor('gyro').data.copy()
+            imu_roll_rad, imu_pitch_rad, imu_yaw_rad = quat2euler(*mujoco_data.sensor('quat').data)
+            roll_deg, pitch_deg, yaw_deg = math.degrees(imu_roll_rad), math.degrees(imu_pitch_rad), math.degrees(imu_yaw_rad)
 
             feet_pos = []
-            for m_q, m_v, p_q, p_v in pinocchio_joint_mappings:
-                pinocchio_joint_pos[p_q] = mujoco_data.qpos[m_q]
-                pinocchio_joint_vel[p_v] = mujoco_data.qvel[m_v]
+            joint_pos_ = joint_pos + np_random.normal(0.0, DOMAIN_RANDOMIZATION["joint_pos"]*dom_rand_scale,size=len(joint_pos))
+            joint_vel_ = joint_vel + np_random.normal(0.0, DOMAIN_RANDOMIZATION["joint_vel"]*dom_rand_scale,size=len(joint_vel))
+            for m_i, (m_q, m_v, p_q, p_v) in enumerate(pinocchio_joint_mappings):
+                #pinocchio_joint_pos[p_q] = mujoco_data.qpos[m_q]
+                #pinocchio_joint_vel[p_v] = mujoco_data.qvel[m_v]
+                pinocchio_joint_pos[p_q] = joint_pos_[m_i]
+                pinocchio_joint_vel[p_v] = joint_vel_[m_i]
             pinocchio.forwardKinematics(pinocchio_model, pinocchio_data, pinocchio_joint_pos, pinocchio_joint_vel)
             pinocchio.updateFramePlacements(pinocchio_model, pinocchio_data)
             pinocchio_base_frame = pinocchio_data.oMf[pinocchio_base_id]
@@ -180,11 +191,15 @@ def main():
             privileged_height = rayCast_distance if rayCast_distance >= 0 else mujoco_base_curr[2]
             ###########################################
             raw_obs = None
-            if height_def == "kinematic":
-                raw_obs = np.concatenate([joint_pos, joint_vel, imu_gyro, 
-                                          [roll_rad, pitch_rad, kinematic_height]]).astype(np.float32)
-            elif height_def == "privileged":
-                raw_obs = np.concatenate([joint_pos, joint_vel, imu_gyro, [roll_rad, pitch_rad]]).astype(np.float32)
+            imu_gyro_ = imu_gyro + np_random.normal(0.0, DOMAIN_RANDOMIZATION["imu_gyro"]*dom_rand_scale, size=len(imu_gyro))
+            imu_roll_rad_  = imu_roll_rad  + np_random.normal(0.0, DOMAIN_RANDOMIZATION["imu_roll_pitch"]*dom_rand_scale)
+            imu_pitch_rad_ = imu_pitch_rad + np_random.normal(0.0, DOMAIN_RANDOMIZATION["imu_roll_pitch"]*dom_rand_scale)
+            imu_yaw_rad_   = imu_yaw_rad   + np_random.normal(0.0, DOMAIN_RANDOMIZATION["imu_roll_pitch"]*dom_rand_scale)
+            if reward_par_type == "observed":
+                raw_obs = np.concatenate([joint_pos_, joint_vel_, imu_gyro_, 
+                                          [imu_roll_rad_, imu_pitch_rad_, kinematic_height]]).astype(np.float32)
+            elif reward_par_type == "privileged":
+                raw_obs = np.concatenate([joint_pos_, joint_vel_, imu_gyro_, [imu_roll_rad_, imu_pitch_rad_]]).astype(np.float32)
             if mujoco_data.time > action_delay_time:
                 norm_obs = normalize_obs(raw_obs)
                 onnx_outputs = ort_session.run([ort_output_name], {ort_input_name: norm_obs.reshape(1, -1)})
@@ -211,8 +226,9 @@ def main():
             if (mujoco_data.time - last_text_update) > text_update_time:
                 telemetry_str  = f"Roll:{roll_deg:5.1f}deg | Pitch:{pitch_deg:5.1f}deg | Yaw:{yaw_deg:5.1f}deg\n"
                 telemetry_str += f"Privileged Height:{privileged_height:9.5f}m | Kinematic Height:{kinematic_height:9.5f}m\n"
-                telemetry_str += f"Model: {model_name}\n"
-                telemetry_str += f"Force Magnitude: {force_mag:.1f}N | Force Angle: {force_ang:3.1f}deg"
+                telemetry_str += f"Force Magnitude: {force_mag:.1f}N | Force Angle: {force_ang:3.1f}deg\n"
+                telemetry_str += f"Dom Rand Scale:{dom_rand_scale:5.1f}\n"
+                telemetry_str += f"Model: {model_name}"
                 viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100, mujoco.mjtGridPos.mjGRID_TOPRIGHT, 
                                   "TELEMETRY", telemetry_str))
                 last_text_update = copy.deepcopy(mujoco_data.time)
@@ -237,6 +253,8 @@ class ArrowKeyForceController:
         self.force_mag_val = 0.0                # N
         self.force_ang_val = 0.0                # deg
         self.last_ang_tick = 0.0
+        self.dom_rand_scale = 0.0
+        self.dom_rand_step  = 0.1
         self._running = True
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -245,7 +263,7 @@ class ArrowKeyForceController:
         os.environ['SDL_VIDEO_WINDOW_POS'] = '1800, 600'
         pygame.init()
         pygame.display.set_caption("Keyboard Control")
-        pygame_screen = pygame.display.set_mode((280, 140))
+        pygame_screen = pygame.display.set_mode((350, 140))
         pygame_font   = pygame.font.Font(None, 24)
         pygame_clock  = pygame.time.Clock()
 
@@ -265,6 +283,12 @@ class ArrowKeyForceController:
                     elif pygame_event.key == pygame.K_RIGHT:
                         self.force_ang_val = (self.force_ang_val + self.force_ang_res)%360.0
                         self.last_ang_tick = time.monotonic()
+                    elif pygame_event.key == pygame.K_r:
+                        with self._lock:
+                            self.dom_rand_scale = min(self.dom_rand_scale + self.dom_rand_step, 5.0)
+                    elif pygame_event.key == pygame.K_f:
+                        with self._lock:
+                            self.dom_rand_scale = max(0.0, self.dom_rand_scale - self.dom_rand_step)
             pygame_now  = time.monotonic()
             pygame_keys = pygame.key.get_pressed()
             left_held  = pygame_keys[pygame.K_LEFT]
@@ -292,10 +316,10 @@ class ArrowKeyForceController:
                 self.force_x, self.force_y = force_x, force_y
             self.force_mag_val = force_mag 
             
-            pygame_display1 = pygame_font.render("w: increases force magnitude",       True, (255, 255, 255))
-            pygame_display2 = pygame_font.render("s: decreases force magnitude",       True, (255, 255, 255))
-            pygame_display3 = pygame_font.render("left/right: change force direction", True, (255, 255, 255))
-            pygame_display4 = pygame_font.render("up/down: applying force",            True, (255, 255, 255))
+            pygame_display1 = pygame_font.render("w/s: change force magnitude",            True, (255, 255, 255))
+            pygame_display2 = pygame_font.render("left/right: change force direction",     True, (255, 255, 255))
+            pygame_display3 = pygame_font.render("up/down: applying force",                True, (255, 255, 255))
+            pygame_display4 = pygame_font.render("r/f: change domain randomization scale", True, (255, 255, 255))
             pygame_screen.fill((0, 0, 0))
             pygame_screen.blit(pygame_display1, (5, 5))
             pygame_screen.blit(pygame_display2, (5, 25))
@@ -308,6 +332,9 @@ class ArrowKeyForceController:
     def get_force(self):
         with self._lock:
             return self.force_x, self.force_y, self.force_mag_val, self.force_ang_val
+    def get_dom_rand_scale(self):
+        with self._lock:
+            return self.dom_rand_scale
     def stop(self):
         self._running = False
         self._thread.join()
