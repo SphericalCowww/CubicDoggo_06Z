@@ -153,8 +153,6 @@ class CubicDoggoEnv(gym.Env):
         mjcf_mujoco = re.sub(r'<include\s+file=["\']' + re.escape('cubic_doggo.mujoco.urdf') + r'["\']\s*/>', 
                              robot_bodies, mjcf_mujoco)
         for leg_prefix in self.leg_prefixes:
-            #mjcf_mujoco = mjcf_mujoco.replace('name="calfSphere_'+leg_prefix+'"', 
-            #                                  'name="calfSphere_'+leg_prefix+'" class="foot_friction"')
             body_name = f'calfSphere_{leg_prefix}'
             pattern = rf'(<body[^>]*name="{body_name}"[^>]*>\s*<geom)'
             mjcf_mujoco = re.sub(pattern, rf'\1 name="{body_name}" class="foot_friction"', mjcf_mujoco)
@@ -282,7 +280,6 @@ class CubicDoggoEnv(gym.Env):
         rayCast_distance = mujoco.mj_ray(m=self.mujoco_model, d=self.mujoco_data, pnt=mujoco_base_curr, vec=[0.0, 0.0, -1.0],
                                          geomgroup=None, flg_static=1, bodyexclude=mujoco_base_id, geomid=self.ray_geom_id)
         self.privileged_height  = rayCast_distance if rayCast_distance >= 0 else mujoco_base_curr[2]
-
         ###
         observations = np.concatenate([joint_pos, joint_vel, imu_gyro, [imu_roll_rad, imu_pitch_rad]]).astype(np.float32)
         return observations
@@ -436,7 +433,7 @@ class CubicDoggoEnv(gym.Env):
         penalty_leg_torque_scale     = TRAIN_CONFIG["penalty_leg_torque_scale"]         *self.rew_pen_schedule
         penalty_feet_extension_scale = TRAIN_CONFIG["penalty_feet_extension_scale"]
         penalty_slip_scale           = TRAIN_CONFIG["penalty_slip_scale"]
-        penalty_joint_pos_init_scale = TRAIN_CONFIG["penalty_joint_pos_init_scale"]
+        penalty_joint_pos_init_scale = TRAIN_CONFIG["penalty_joint_pos_init_scale"]     *self.penalty_joint_pos_init_schedule
 
         penalty_action_scale      = TRAIN_CONFIG["penalty_action_scale"]
         penalty_action_rate_scale = TRAIN_CONFIG["penalty_action_rate_scale"]
@@ -525,8 +522,7 @@ class CubicDoggoEnv(gym.Env):
         reward_dict["penalty_slip"]           = -penalty_slip_scale          *residual_slip
         reward_dict["penalty_action"]         = -penalty_action_scale        *np.sum(np.square(action))
         reward_dict["penalty_action_rate"]    = -penalty_action_rate_scale   *np.sum(residual_action)
-        reward_dict["penalty_joint_pos_init"]  = -penalty_joint_pos_init_scale*np.sum(residual_pos)
-        reward_dict["penalty_joint_pos_init"] *= self.penalty_joint_pos_init_schedule        
+        reward_dict["penalty_joint_pos_init"] = -penalty_joint_pos_init_scale*np.sum(residual_pos)
         reward = float(sum(reward_dict.values()))
         infos_dict["reward_dict"] = reward_dict
 

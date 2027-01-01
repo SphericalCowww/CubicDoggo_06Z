@@ -26,7 +26,7 @@ TRAIN_CONFIG = {
 
             "render_mode":          None,
             #"render_mode":          "human",                                        # for visualization
-            "policy_model_name":    "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_walk1_",
+            "policy_model_name":    "cubic_doggo_"+str(datetime.date.today().strftime("%y%m%d"))+"_walk0_",
             #"policy_model_name":    "cubic_doggo_261022_walk1_",
 
             "rand_seed":                                1,
@@ -42,7 +42,7 @@ TRAIN_CONFIG = {
             "time_per_step":                            0.003,                      # s, default = 0.002
             "stepN_per_action":                         4,                          # steps
             "skip_first_stepN":                         20,                         # steps 
-            "truncate_max_time":                        20.0,                       # s
+            "truncate_max_time":                        100.0,                      # s
             "text_update_time":                         1.0,                        # s
 
             "action_scale":                             0.25,
@@ -73,20 +73,20 @@ TRAIN_CONFIG = {
             "target_pitch":                             0.0,                        # rad
             "target_height":                            0.15689,                    # m
             "reward_roll_pitch_scale":                  1.0,
-            "reward_roll_pitch_sigma":                  np.pi/45,                   # ~rad
+            "reward_roll_pitch_sigma":                  np.pi/6,                   # ~rad
             "reward_height_scale":                      1.0,
-            "reward_height_sigma":                      0.03,                       # m
+            "reward_height_sigma":                      0.07,                       # m
             "reward_survival_scale":                    0.2,
             "penalty_joint_vel_scale":                  1.0E-3,
             "penalty_joint_acc_scale":                  1.0E-5,
             "penalty_ang_vel_scale":                    0.5,
             "penalty_yaw_rate_scale":                   1.0,
-            "penalty_lin_vel_scale":                    1.0,           
+            "penalty_lin_vel_scale":                    0.0,                        # ZZZ to remove?           
             "penalty_joint_torque_scale":               1.0E-2,
             "penalty_joint_power_scale":                2.0E-2,
             "penalty_leg_torque_scale":                 0.1,
             "penalty_slip_scale":                       50.0,
-            "penalty_joint_pos_init_scale":             0.1,
+            "penalty_joint_pos_init_scale":             2.0,
             "penalty_action_scale":                     0.005,
             "penalty_action_rate_scale":                1.0,
 
@@ -140,8 +140,6 @@ class CubicDoggoEnv(gym.Env):
         mjcf_mujoco = re.sub(r'<include\s+file=["\']' + re.escape('cubic_doggo.mujoco.urdf') + r'["\']\s*/>', 
                              robot_bodies, mjcf_mujoco)
         for leg_prefix in self.leg_prefixes:
-            #mjcf_mujoco = mjcf_mujoco.replace('name="calfSphere_'+leg_prefix+'"', 
-            #                                  'name="calfSphere_'+leg_prefix+'" class="foot_friction"')
             body_name = f'calfSphere_{leg_prefix}'
             pattern = rf'(<body[^>]*name="{body_name}"[^>]*>\s*<geom)'
             mjcf_mujoco = re.sub(pattern, rf'\1 name="{body_name}" class="foot_friction"', mjcf_mujoco)
@@ -183,6 +181,7 @@ class CubicDoggoEnv(gym.Env):
         self.pinocchio_joint_pos      = pinocchio.neutral(self.pinocchio_model)
         self.pinocchio_joint_vel      = np.zeros(self.pinocchio_model.nv)
         self.pinocchio_joint_mappings = []
+        self.pinocchio_joint_inits    = pinocchio.neutral(self.pinocchio_model)
         for joint_name in self.joint_names:
             mujoco_joint_id    = mujoco.mj_name2id(self.mujoco_model, mujoco.mjtObj.mjOBJ_JOINT, joint_name)
             pinocchio_joint_id = self.pinocchio_model.getJointId(joint_name)
@@ -193,6 +192,9 @@ class CubicDoggoEnv(gym.Env):
                 pinocchio_joint_v_idx = self.pinocchio_model.joints[pinocchio_joint_id].idx_v
                 self.pinocchio_joint_mappings.append((mujoco_joint_q_idx, mujoco_joint_v_idx, 
                                                       pinocchio_joint_q_idx, pinocchio_joint_v_idx))
+                self.pinocchio_joint_inits[pinocchio_joint_q_idx] = copy.deepcopy(self.mujoco_data.qpos[mujoco_joint_q_idx])
+        self.pinocchio_joint_inits[:3]  = self.mujoco_data.qpos[:3].copy()
+        self.pinocchio_joint_inits[3:7] = self.mujoco_data.qpos[[4, 5, 6, 3]].copy()
         self.feet_pos, self.feet_vel = [], []
         ###
         self.obs_noise_schedule              = 0.0
@@ -205,12 +207,6 @@ class CubicDoggoEnv(gym.Env):
         self.push_duration  = TRAIN_CONFIG["push_duration"]   
         self.push_force_vec = np.zeros(6)                
         self.last_push_time = 0
-        ###
-        self.pin_ctrl_targets = copy.deepcopy(self.mujoco_data.ctrl)
-        self.x_stride_input = 0.0
-        self.y_stride_input = 0.0
-        self.last_action_update = 0.0
-        self.action_update_time = 5.0
         ###
         self.action_range        = TRAIN_CONFIG["action_range"]
         self.action_delta_range  = TRAIN_CONFIG["action_delta_range"]
@@ -230,6 +226,28 @@ class CubicDoggoEnv(gym.Env):
 
         self.privileged_height = None
         self.kinematic_height  = None
+        ### ZZZ
+        self.feet_stand_targets = [
+            np.array([  0.096,  0.152, 0.15]), # FL, Cartesian positions
+            np.array([ -0.096,  0.152, 0.15]), # FR
+            np.array([  0.096, -0.078, 0.15]), # BL
+            np.array([ -0.096, -0.078, 0.15])  # BR
+        ]
+        self.delta_t = self.time_per_step*self.stepN_per_action
+        self.gait_frequency = 0.1#1.5
+        self.swing_fraction = 0.5
+        self.lift    = 0.05#0.03
+        self.x_shift = 0.0 
+        self.y_shift = 0.0
+        self.x_stride_range = [-0.03, 0.03]
+        self.y_stride_range = [  0.0, 0.04]
+        self.action_update_time = 5.0
+
+        self.x_stride_input     = 0.0
+        self.y_stride_input     = 0.0
+        self.gait_phase         = 0.0
+        self.pin_ctrl_targets   = np.zeros(self.joint_number)
+        self.last_action_update = 0.0
     def _get_obs(self):
         joint_pos = self.mujoco_data.qpos[-self.joint_number:].copy()
         joint_vel = self.mujoco_data.qvel[-self.joint_number:].copy()
@@ -249,10 +267,10 @@ class CubicDoggoEnv(gym.Env):
             imu_pitch_rad += self.np_random.normal(0.0, dom_rand_imu_roll_pitch_scale*self.obs_noise_schedule)
     
         self.feet_pos, self.feet_vel = [], []
-        for mujoco_joint_q_idx, mujoco_joint_v_idx, pinocchio_joint_q_idx, pinocchio_joint_v_idx \
-        in self.pinocchio_joint_mappings:
+        for mujoco_joint_q_idx, mujoco_joint_v_idx, pinocchio_joint_q_idx, pinocchio_joint_v_idx in self.pinocchio_joint_mappings:
             self.pinocchio_joint_pos[pinocchio_joint_q_idx] = self.mujoco_data.qpos[mujoco_joint_q_idx]
             self.pinocchio_joint_vel[pinocchio_joint_v_idx] = self.mujoco_data.qvel[mujoco_joint_v_idx]
+        self._sync_pinocchio_freeflyer()
         pinocchio.forwardKinematics(self.pinocchio_model, self.pinocchio_data, 
                                     self.pinocchio_joint_pos, self.pinocchio_joint_vel)
         pinocchio.updateFramePlacements(self.pinocchio_model, self.pinocchio_data)
@@ -269,7 +287,8 @@ class CubicDoggoEnv(gym.Env):
                                          geomgroup=None, flg_static=1, bodyexclude=mujoco_base_id, geomid=self.ray_geom_id)
         self.privileged_height = rayCast_distance if rayCast_distance >= 0 else mujoco_base_curr[2]
         ###
-        observations = np.concatenate([joint_pos, joint_vel, imu_gyro, [imu_roll_rad, imu_pitch_rad]]).astype(np.float32)
+        observations = np.concatenate([joint_pos, joint_vel, imu_gyro, [imu_roll_rad, imu_pitch_rad], 
+                                      [self.x_stride_input, self.y_stride_input]]).astype(np.float32)
         return observations
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -284,9 +303,10 @@ class CubicDoggoEnv(gym.Env):
             self.term_data[term_key] = False
         self.last_text_update = 0.0
 
+        self.x_stride_input     = 0.0
+        self.y_stride_input     = 0.0
+        self.gait_phase         = 0.0
         self.last_action_update = 0.0
-        self.x_stride_input = 0.0
-        self.y_stride_input = 0.0
 
         self.last_joint_vel   = np.zeros(self.joint_number)
         self.last_action      = np.zeros(self.action_space.shape, dtype=np.float32)
@@ -323,31 +343,6 @@ class CubicDoggoEnv(gym.Env):
             self.viewer.sync() 
         return self._get_obs(), {}
     def step(self, action):
-        #ZZZ
-        ############################################################################## randomized direction command
-        if (mujoco_data.time - self.last_action_update) > action_update_time:
-            if self.x_stride_input != 0.0:
-                self.x_stride_input = 0.0
-            else:
-                self.x_stride_input = np.random.uniform(*x_stride_range)
-            self.y_stride_input = np.random.uniform(*y_stride_range)
-            self.last_action_update = copy.deepcopy(mujoco_data.time)
-        
-        gait_phase += gait_frequency*delta_t
-        if gait_phase >= 1.0:
-            gait_phase -= 1.0
-        feet_walk_targets = sineWalkGait_getTarget(feet_stand_targets, gait_phase, swing_fraction,
-                                                   lift, x_stride, y_stride, x_shift, y_shift)
-        pinocchio_joint_targets = getLegIK(pinocchio_model, pinocchio_data, pinocchio_joint_inits,
-                                           pinocchio_leg_ids, feet_walk_targets)
-        self.pin_ctrl_targets = []
-        for joint_name in joint_names:
-            pin_id = pinocchio_model.getJointId(joint_name)
-            if pin_id < len(pinocchio_model.joints):
-               pin_idx = pinocchio_model.joints[pin_id].idx_q
-               self.pin_ctrl_targets.append(pinocchio_joint_targets[pin_idx])
-        ##########################################
-
         infos_dict = {}
         current_time = self.mujoco_data.time
         action = np.clip(action, *self.action_range)
@@ -356,6 +351,10 @@ class CubicDoggoEnv(gym.Env):
         filtered_action = self.action_filter_alpha*action + (1.0 - self.action_filter_alpha)*self.last_action   #low pass filter
         target_ctrl = self.initial_ctrl + filtered_action*self.action_scale
         self.mujoco_data.ctrl[:] = target_ctrl
+        if (current_time - self.last_action_update) > self.action_update_time:      ### randomized direction command
+            self.x_stride_input = 0.2#self.np_random.uniform(*self.x_stride_range)
+            self.y_stride_input = 0.0#self.np_random.uniform(*self.y_stride_range)
+            self.last_action_update = current_time
 
         if TRAIN_CONFIG["toggle_push_force_schedule"] == True:
             if (current_time - self.last_push_time) >= self.push_interval:
@@ -378,7 +377,8 @@ class CubicDoggoEnv(gym.Env):
         obs_joint_pos        = observations[0:self.joint_number]
         obs_joint_vel        = observations[self.joint_number:(2*self.joint_number)]
         obs_gyro             = observations[(2*self.joint_number):post_gyro_index]
-        obs_roll, obs_pitch = observations[post_gyro_index:(post_gyro_index+2)] 
+        obs_roll, obs_pitch  = observations[post_gyro_index:(post_gyro_index+2)]
+        x_stride, y_stride   = observations[(post_gyro_index+2):]
         obs_height = self.kinematic_height
         for obs_idx in range(len(obs_joint_pos)):
             state_dict["y_obs_joint_pos"+str(obs_idx)] = obs_joint_pos[obs_idx]
@@ -389,7 +389,9 @@ class CubicDoggoEnv(gym.Env):
         state_dict["obs_roll"]   = obs_roll
         state_dict["obs_pitch"]  = obs_pitch
         state_dict["obs_height"] = obs_height
-        
+        state_dict["obs_x_stride"] = x_stride
+        state_dict["obs_y_stride"] = y_stride
+
         ### privileged parameters
         sim_joint_pos = self.mujoco_data.qpos[-self.joint_number:]
         sim_joint_vel = self.mujoco_data.qvel[-self.joint_number:]
@@ -435,13 +437,26 @@ class CubicDoggoEnv(gym.Env):
         penalty_joint_power_scale    = TRAIN_CONFIG["penalty_joint_power_scale"]
         penalty_leg_torque_scale     = TRAIN_CONFIG["penalty_leg_torque_scale"]       *self.rew_pen_schedule
         penalty_slip_scale           = TRAIN_CONFIG["penalty_slip_scale"]
-        penalty_joint_pos_init_scale = TRAIN_CONFIG["penalty_joint_pos_init_scale"]
+        penalty_joint_pos_init_scale = TRAIN_CONFIG["penalty_joint_pos_init_scale"]   *self.penalty_joint_pos_init_schedule
 
         penalty_action_scale      = TRAIN_CONFIG["penalty_action_scale"]
-        penalty_action_rate_scale = TRAIN_CONFIG["penalty_action_rate_scale"]
+        penalty_action_rate_scale = TRAIN_CONFIG["penalty_action_rate_scale"]        
+        ############################################################################## imitation from pinocchio
+        # ZZZ
+        if penalty_joint_pos_init_scale > 0:
+            self.gait_phase += self.gait_frequency*self.delta_t
+            if self.gait_phase >= 1.0:
+                self.gait_phase -= 1.0
+            feet_walk_targets = sineWalkGait_getTarget(self.feet_stand_targets, self.gait_phase, self.swing_fraction,
+                                                       self.lift, x_stride, y_stride, self.x_shift, self.y_shift)
+            pinocchio_joint_targets = getLegIK(self.pinocchio_model, self.pinocchio_data, self.pinocchio_joint_inits,
+                                               self.pinocchio_leg_ids, feet_walk_targets)
+            
+            self.pin_ctrl_targets = np.array([pinocchio_joint_targets[pin_q_idx]
+                                              for _, _, pin_q_idx, _ in self.pinocchio_joint_mappings])
         ############################################################################## termination conditions
         self.term_data["roll"]        = (TRAIN_CONFIG["termination_threshold_roll"] < abs(sim_roll))
-        self.term_data["pitch"]       = (TRAIN_CONFIG["termination_threshold_pitch"] < abs(dsim_pitch))
+        self.term_data["pitch"]       = (TRAIN_CONFIG["termination_threshold_pitch"] < abs(sim_pitch))
         self.term_data["height_low"]  = (sim_height < target_height-TRAIN_CONFIG["termination_threshold_height_diff"])
         self.term_data["height_high"] = (target_height+TRAIN_CONFIG["termination_threshold_height_diff"] < sim_height)
         terminated = bool(self.term_data["roll"]       or self.term_data["pitch"] or 
@@ -509,8 +524,7 @@ class CubicDoggoEnv(gym.Env):
         reward_dict["penalty_slip"]         = -penalty_slip_scale        *residual_slip
         reward_dict["penalty_action"]       = -penalty_action_scale      *np.sum(np.square(action))
         reward_dict["penalty_action_rate"]  = -penalty_action_rate_scale *np.sum(residual_action)
-        reward_dict["penalty_joint_pos_init"]  = -penalty_joint_pos_init_scale*np.sum(residual_pos)
-        reward_dict["penalty_joint_pos_init"] *= self.penalty_joint_pos_init_schedule        
+        reward_dict["penalty_joint_pos_init"] = -penalty_joint_pos_init_scale*np.sum(residual_pos)
         reward = float(sum(reward_dict.values()))
         infos_dict["reward_dict"] = reward_dict
 
@@ -548,6 +562,10 @@ class CubicDoggoEnv(gym.Env):
         if self.viewer is not None:
             self.viewer.close()
             self.viewer = None
+    ###
+    def _sync_pinocchio_freeflyer(self):
+        self.pinocchio_joint_pos[:3]  = self.mujoco_data.qpos[:3].copy()
+        self.pinocchio_joint_pos[3:7] = self.mujoco_data.qpos[[4, 5, 6, 3]].copy()
     ###
     def get_term_time(self):
         return self.term_time

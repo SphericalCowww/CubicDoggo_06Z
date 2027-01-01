@@ -407,7 +407,7 @@ class CubicDoggoEnv(gym.Env):
         penalty_joint_power_scale    = TRAIN_CONFIG["penalty_joint_power_scale"]
         penalty_leg_torque_scale     = TRAIN_CONFIG["penalty_leg_torque_scale"]       *self.rew_pen_schedule
         penalty_slip_scale           = TRAIN_CONFIG["penalty_slip_scale"]
-        penalty_joint_pos_init_scale = TRAIN_CONFIG["penalty_joint_pos_init_scale"]
+        penalty_joint_pos_init_scale = TRAIN_CONFIG["penalty_joint_pos_init_scale"]   *self.penalty_joint_pos_init_schedule
 
         penalty_action_scale      = TRAIN_CONFIG["penalty_action_scale"]
         penalty_action_rate_scale = TRAIN_CONFIG["penalty_action_rate_scale"]
@@ -497,8 +497,7 @@ class CubicDoggoEnv(gym.Env):
         reward_dict["penalty_slip"]         = -penalty_slip_scale        *residual_slip
         reward_dict["penalty_action"]       = -penalty_action_scale      *np.sum(np.square(action))
         reward_dict["penalty_action_rate"]  = -penalty_action_rate_scale *np.sum(residual_action)
-        reward_dict["penalty_joint_pos_init"]  = -penalty_joint_pos_init_scale*np.sum(residual_pos)
-        reward_dict["penalty_joint_pos_init"] *= self.penalty_joint_pos_init_schedule        
+        reward_dict["penalty_joint_pos_init"] = -penalty_joint_pos_init_scale*np.sum(residual_pos)
         reward = float(sum(reward_dict.values()))
         infos_dict["reward_dict"] = reward_dict
 
