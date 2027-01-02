@@ -236,7 +236,7 @@ class CubicDoggoEnv(gym.Env):
         self.delta_t = self.time_per_step*self.stepN_per_action
         self.gait_frequency = 0.1#1.5
         self.swing_fraction = 0.5
-        self.lift    = 0.05#0.03
+        self.lift    = 0.03
         self.x_shift = 0.0 
         self.y_shift = 0.0
         self.x_stride_range = [-0.03, 0.03]

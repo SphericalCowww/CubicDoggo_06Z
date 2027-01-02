@@ -30,7 +30,7 @@ def main():
         joint_names.append('servo3_calfFeet_'      +leg_prefix)
     pkg_share_path = get_package_share_directory('my_robot_description')
     xacro_path     = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.urdf.xacro')
-    mjcf_path      = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var.xml')
+    mjcf_path      = os.path.join(pkg_share_path, 'urdf', 'cubic_doggo.mujoco.ppo_slope_var_problematic.xml')
     usdf_file      =                                      'cubic_doggo.mujoco.urdf'
     np_random = np.random.default_rng()
 

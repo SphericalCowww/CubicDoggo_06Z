@@ -6,7 +6,7 @@ from launch_ros.actions import Node, SetParameter
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, SetEnvironmentVariable
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from moveit_configs_utils import MoveItConfigsBuilder
-import os
+import sys, os
 
 ######################################################################################################################
 def generate_launch_description():
@@ -15,16 +15,21 @@ def generate_launch_description():
     robot_bringup_path       = get_package_share_path('my_robot_bringup')
     robot_moveit_config_path = get_package_share_path('cubic_doggo_moveit_config')   
     robot_commander_py_path  = get_package_share_path('my_robot_commander_py')
- 
+
     urdf_path          = os.path.join(robot_description_path,   'urdf',   'cubic_doggo.gazebo.xacro')
     gazebo_config_path = os.path.join(robot_bringup_path,       'config', 'gazebo_bridge.yaml')
     world_file_path    = os.path.join(pkg_share_path,           'world',  'slope.sdf')
     moveit_config_path = os.path.join(robot_moveit_config_path, 'launch', 'move_group.launch.py')
     rviz_config_path   = os.path.join(robot_description_path,   'rviz',   'cubic_doggo.urdf_config.rviz')
-    #policy_model_name = 'policy1_force_privilegedHeight'
-    policy_model_name = 'policy2_slopeFixed'
-    policy_vecNorm_file_path = os.path.join(robot_commander_py_path, 'deploy_model',policy_model_name+'_vecNorm.json')
-    policy_model_file_path   = os.path.join(robot_commander_py_path, 'deploy_model',policy_model_name+'_model.onnx')
+    model_policy_path  = pkg_share_path.split('/install')[0] + '_policy'
+    #policy_model_name = 'policy0_stand'
+    #policy_model_name = 'policy10_force_observedReward'
+    #policy_model_name = 'policy11_force_privilegedReward'
+    #policy_model_name = 'policy20_slopeFixed'
+    #policy_model_name = 'policy21_slopeVaried_100M'
+    policy_model_name = 'policy21_slopeVaried_160M'
+    policy_vecNorm_file_path = os.path.join(model_policy_path, policy_model_name+'_vecNorm.json')
+    policy_model_file_path   = os.path.join(model_policy_path, policy_model_name+'_model.onnx')
 
     set_gz_resource_path = SetEnvironmentVariable(
         name='GZ_SIM_RESOURCE_PATH', 

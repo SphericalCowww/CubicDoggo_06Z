@@ -4,6 +4,8 @@
 #include <string>
 #include <cstring>
 #include <fstream>
+#include <sstream>
+#include <iomanip>
 #include <vector>
 #include <cmath>
 
@@ -566,7 +568,7 @@ private:
     }
     //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     void controlLoop_() {
-        rclcpp::get_logger("").set_level(rclcpp::Logger::Level::Warn);        // for silencing output, verbosity
+        //rclcpp::get_logger("").set_level(rclcpp::Logger::Level::Warn);        // for silencing output, verbosity
 
         // https://docs.ros.org/en/jazzy/p/control_toolbox/generated/structcontrol__toolbox_1_1AntiWindupStrategy.html
         control_toolbox::AntiWindupStrategy aw_strat;
@@ -619,10 +621,13 @@ private:
                                       "control_initialized_ = %d, idle_name_ = %s", 
                                       current_time.seconds(), is_walking_.load(), is_imu_.load(), is_onnx_.load(),
                                       control_initialized_.load(), idle_name_.c_str());
-            RCLCPP_INFO(get_logger(), "CubicDoggoLifecycleManager_onnx:controlLoop_(): "
-                                      "raw pitch = %lf, raw roll = %lf", 
+            RCLCPP_INFO(get_logger(), "CubicDoggoLifecycleManager_onnx:controlLoop_(): "    
+                                      "raw pitch deg = %lf, raw roll deg = %lf, "
+                                      "raw pitch rad = %lf, raw roll rad = %lf",   
                                       current_pitch_.load(std::memory_order_relaxed), 
-                                      current_roll_ .load(std::memory_order_relaxed));
+                                      current_roll_ .load(std::memory_order_relaxed),
+                                      raw_pitch_rad_.load(std::memory_order_relaxed), 
+                                      raw_roll_rad_ .load(std::memory_order_relaxed));
 
             if ((is_busy_ == true) || ((is_walking_ == false) && (idle_name_ != "stand"))) {
                 waypoint_iter_ = 0;
@@ -707,12 +712,10 @@ private:
                     } else {
                         std::vector<float> norm_obs(raw_obs.size());
                         for (size_t obs_idx = 0; obs_idx < raw_obs.size(); obs_idx++) {
-                            float obs_mean = (obs_idx < obs_mean_.size()) ? obs_mean_[obs_idx] : 0.0f;
-                            float obs_var  = (obs_idx < obs_var_.size())  ? obs_var_[obs_idx]  : 1.0f; 
-                            float normalized = (raw_obs[obs_idx] - obs_mean)/std::sqrt(obs_var + 1e-8f);
+                            float normalized = (raw_obs[obs_idx] - obs_mean_[obs_idx])/
+                                               std::sqrt(obs_var_[obs_idx] + 1e-8f);
                             norm_obs[obs_idx] = std::clamp(normalized, -clip_obs_, clip_obs_);
                         }
-
                         std::vector<int64_t> input_shape = {1, static_cast<int64_t>(norm_obs.size())};
                         auto memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
                         Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
@@ -738,7 +741,8 @@ private:
                                              joint_names[jointIdx]);
                     if (jointID != policy_joint_names_.end()) {
                         size_t ctrlIdx = std::distance(policy_joint_names_.begin(), jointID);
-                        joint_traj_pt.positions[jointIdx] = target_ctrl_[ctrlIdx];
+                        //joint_traj_pt.positions[jointIdx] = target_ctrl_[ctrlIdx];
+                        joint_traj_pt.positions[jointIdx] = all_legs_jointVals_[jointIdx];
                     } else {
                         joint_traj_pt.positions[jointIdx] = all_legs_jointVals_[jointIdx];// hold pos if not in policy
                     }
@@ -874,13 +878,8 @@ private:
         onnx_input_dim_ = input_shape.back();
         RCLCPP_INFO(get_logger(), "CubicDoggoLifecycleManager_onnx:initializeOnnxModel_(): "
                                   "onnx input dim = %ld", long(onnx_input_dim_));
-
         ///////////////
         auto ort_meta_data = ort_session_->GetModelMetadata();
-        auto ort_meta_map = [&](const char* key, const char* def) -> std::string {
-            try { return ort_meta_data.LookupCustomMetadataMapAllocated(key, allocator).get(); }
-            catch (...) { return std::string(def); }
-        };
         auto parse_range = [](const std::string& str_val, double& str_low, double& str_high) {
             std::string str_cleaned;
             for (char char_val : str_val) if (!std::strchr("()[] ", char_val)) str_cleaned += char_val;
@@ -888,21 +887,41 @@ private:
             str_low  = std::stod(str_cleaned.substr(0, str_comma));
             str_high = std::stod(str_cleaned.substr(str_comma + 1));
         };
-        int joint_number = std::stoi(ort_meta_map("joint_number", std::to_string(jointN_).c_str()));
+        int joint_number = std::stoi(getRequiredMetadata_(allocator, ort_meta_data, "joint_number"));
         if (joint_number != int(jointN_)) {
             RCLCPP_ERROR(get_logger(), "CubicDoggoLifecycleManager_onnx:initializeOnnxModel_(): "
                                        "ONNX joint_number mismatch");
             return false;
         }
-        action_scale_        = std::stod(ort_meta_map("action_scale", std::to_string(action_scale_).c_str()));
-        action_filter_alpha_ = std::stod(ort_meta_map("action_filter_alpha", 
-                                         std::to_string(action_filter_alpha_).c_str()));
-        parse_range(ort_meta_map("action_range",       "(-1.0, 1.0)"), action_range_[0],      action_range_[1]);
-        parse_range(ort_meta_map("action_delta_range", "(-0.1, 0.1)"), action_delta_range_[0],action_delta_range_[1]);
+        double action_min, action_max;
+        double delta_min, delta_max;
+        action_scale_        = std::stod(getRequiredMetadata_(allocator, ort_meta_data, "action_scale"));
+        action_filter_alpha_ = std::stod(getRequiredMetadata_(allocator, ort_meta_data, "action_filter_alpha"));
+        parse_range(getRequiredMetadata_(allocator, ort_meta_data, "action_range"),       action_min, action_max);
+        parse_range(getRequiredMetadata_(allocator, ort_meta_data, "action_delta_range"), delta_min,  delta_max);
+        action_range_       = {action_min, action_max};
+        action_delta_range_ = {delta_min,  delta_max};
+        RCLCPP_INFO(get_logger(), "CubicDoggoLifecycleManager_onnx:initializeOnnxModel_(): "
+                                  "ONNX action parameters: scale=%.6f, filter_alpha=%.6f, "
+                                  "action_range=[%.6f, %.6f], action_delta_range=[%.6f, %.6f]",
+                                  action_scale_, action_filter_alpha_,
+                                  action_range_[0], action_range_[1], action_delta_range_[0], action_delta_range_[1]);
+
         initial_ctrl_.assign(jointN_, 0.0);
         target_ctrl_ .assign(jointN_, 0.0);
         last_action_ .assign(jointN_, 0.0);
         return true;
+    }
+    std::string getRequiredMetadata_(Ort::AllocatorWithDefaultOptions allocator,
+                                     const Ort::ModelMetadata& metadata, const char* key)
+    {
+        auto value = metadata.LookupCustomMetadataMapAllocated(key, allocator);
+        if (!value || std::string(value.get()).empty()) {
+            RCLCPP_ERROR(get_logger(), "CubicDoggoLifecycleManager_onnx:getRequiredMetadata_(): "
+                                       "ONNX missing meta data: %s", key);
+            return "";
+        }
+        return std::string(value.get());
     }
     bool resolvePolicyIndices_(const sensor_msgs::msg::JointState& joint_state_obj) {
         bool policy_idx_resolved = true; 
@@ -912,13 +931,14 @@ private:
             policy_idx_[jointIdx] = (jointID == joint_state_obj.name.end()) ? -1 : 
                                     int(std::distance(joint_state_obj.name.begin(), jointID));
             if (policy_idx_[jointIdx] < 0) {
-                RCLCPP_ERROR(get_logger(), "resolvePolicyIndices_(): "
+                RCLCPP_ERROR(get_logger(), "CubicDoggoLifecycleManager_onnx:resolvePolicyIndices_(): "
                                            "missing joint %s", policy_joint_names_[jointIdx].c_str());
                 policy_idx_resolved = false;
             }
         }
         return policy_idx_resolved;
     }
+    //ZZZ
     bool buildObservation_(std::vector<float>& raw_obs) {
         auto joint_state_obj = *joint_state_buf_.readFromRT();
         if (joint_state_obj.position.empty() == true) return false;
@@ -954,7 +974,7 @@ private:
         raw_obs.push_back( float(raw_gyro_x_.load(std::memory_order_relaxed)) );
         raw_obs.push_back( float(raw_gyro_y_.load(std::memory_order_relaxed)) );
         raw_obs.push_back( float(raw_gyro_z_.load(std::memory_order_relaxed)) );
-        raw_obs.push_back( float(raw_roll_rad_ .load(std::memory_order_relaxed)) );
+        raw_obs.push_back( float(raw_roll_rad_ .load(std::memory_order_relaxed)) );    //WARNING
         raw_obs.push_back( float(raw_pitch_rad_.load(std::memory_order_relaxed)) );
 
         return (int64_t(raw_obs.size()) == onnx_input_dim_);
@@ -969,12 +989,30 @@ private:
                                             float(action_delta_range_[0]), float(action_delta_range_[1]));
             action[jointIdx] = last_action_[jointIdx] + action_delta;
         }
-        std::vector<double> target_ctrl(jointN_, 0.0);
+        std::vector<float> filtered_action(jointN_);
+        std::vector<double> target_ctrl(jointN_);        
         for (std::size_t jointIdx = 0; jointIdx < jointN_; jointIdx++) {
-            float filtered_action = action_filter_alpha_*action[jointIdx]
-                                  + (1.0 - action_filter_alpha_)*last_action_[jointIdx];
-            target_ctrl[jointIdx] = initial_ctrl_[jointIdx] + double(filtered_action*action_scale_);
+            filtered_action[jointIdx] = action_filter_alpha_*action[jointIdx]
+                                      + (1.0 - action_filter_alpha_)*last_action_[jointIdx];
+            target_ctrl[jointIdx] = initial_ctrl_[jointIdx] + double(filtered_action[jointIdx]*action_scale_);
         }
+
+        //ZZZ
+        std::ostringstream debug_stream;
+        debug_stream << "]\nLast Action: [";
+        for (std::size_t i = 0; i < jointN_; i++) debug_stream << last_action_[i] << (i + 1 < jointN_ ? ", " : "");
+        debug_stream << "]\nAction: [";
+        for (std::size_t i = 0; i < jointN_; i++) debug_stream << action[i] << (i + 1 < jointN_ ? ", " : "");
+        debug_stream << "]\nfiltered Action: [";
+        for (std::size_t i = 0; i < jointN_; i++) debug_stream << filtered_action[i] << (i + 1 < jointN_ ? ", " : "");
+        debug_stream << "]\nInitial ctrl: [";
+        for (std::size_t i = 0; i < jointN_; i++) debug_stream << initial_ctrl_[i] << (i + 1 < jointN_ ? ", " : "");
+        debug_stream << "]\nTarget ctrl: [";
+        for (std::size_t i = 0; i < jointN_; i++) debug_stream << target_ctrl[i] << (i + 1 < jointN_ ? ", " : "");
+        debug_stream << "]";
+        RCLCPP_INFO(get_logger(), "%s", debug_stream.str().c_str());
+
+
         last_action_ = action;
         return target_ctrl;
     }
@@ -1070,14 +1108,14 @@ private:
     std::array<double, jointN_>                                   last_js_pos_{};
     rclcpp::Time                                                  last_js_time_{0, 0, RCL_ROS_TIME};
 
-    std::vector<float> obs_mean_;
-    std::vector<float> obs_var_;
-    float              clip_obs_ = 10.0f;
-    double              action_scale_        = 1.0;
-    std::vector<double> action_range_        = {-1.0, 1.0};
-    std::vector<double> action_delta_range_  = {-0.1, 0.1};
-    double              action_filter_alpha_ = 0.5;
-    std::vector<float> last_action_;
+    std::vector<float>  obs_mean_;
+    std::vector<float>  obs_var_;
+    float               clip_obs_;
+    double              action_scale_;
+    std::vector<double> action_range_;
+    std::vector<double> action_delta_range_;
+    double              action_filter_alpha_;
+    std::vector<float>  last_action_;
 };
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 int main(int argc, char **argv) {
